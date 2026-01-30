@@ -1,0 +1,1328 @@
+<context_dump>
+
+<file path="src/app/admin/layout.tsx">
+import { logoutAdmin } from '@/app/actions/admin'
+import { Button } from '@/components/ui/button'
+
+export default function AdminLayout({
+    children,
+}: {
+    children: React.ReactNode
+}) {
+    return (
+        <div className="min-h-screen bg-background text-foreground dark">
+            <header className="bg-background border-b px-6 py-4 flex justify-between items-center">
+                <h1 className="text-xl font-bold font-mono text-foreground">Researcher Console</h1>
+                <form action={logoutAdmin}>
+                    <Button variant="outline" size="sm">Logout</Button>
+                </form>
+            </header>
+            <main className="p-6 max-w-7xl mx-auto text-foreground">
+                {children}
+            </main>
+        </div>
+    )
+}
+
+</file>
+
+<file path="src/app/admin/surveys/new/page.tsx">
+'use client'
+
+import { createSurveyFromTemplate } from '@/app/actions/admin'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import Link from 'next/link'
+import { ArrowLeft } from 'lucide-react'
+import { useState } from 'react'
+import { toast } from 'sonner'
+import { INSTRUMENT_CONFIG } from '@/lib/instrument_config'
+
+export default function CreateSurveyPage() {
+    const [isLoading, setIsLoading] = useState(false)
+
+    async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+        event.preventDefault()
+        setIsLoading(true)
+        const formData = new FormData(event.currentTarget)
+
+        try {
+            const res = await createSurveyFromTemplate(null, formData)
+            if (res && res.error) {
+                toast.error(res.error)
+                setIsLoading(false)
+            }
+            // If successful, the action redirects, so no need to handle success state explicitly here
+            // unless redirect fails.
+        } catch (e) {
+            toast.error('Something went wrong')
+            setIsLoading(false)
+        }
+    }
+
+    return (
+        <div className="max-w-2xl mx-auto space-y-8">
+            <div className="flex items-center space-x-2">
+                <Button variant="ghost" size="icon" asChild>
+                    <Link href="/admin">
+                        <ArrowLeft className="h-4 w-4" />
+                    </Link>
+                </Button>
+                <h1 className="text-2xl font-bold">Create New Survey</h1>
+            </div>
+
+            <Card>
+                <CardHeader>
+                    <CardTitle>Survey Setup</CardTitle>
+                    <CardDescription>
+                        Create a new survey instance based on the standard template ({INSTRUMENT_CONFIG.items.length} items).
+                    </CardDescription>
+                </CardHeader>
+                <CardContent>
+                    <form onSubmit={handleSubmit} className="space-y-4">
+                        <div className="space-y-2">
+                            <Label htmlFor="title">Survey Title</Label>
+                            <Input
+                                id="title"
+                                name="title"
+                                defaultValue={INSTRUMENT_CONFIG.title}
+                                required
+                            />
+                        </div>
+
+                        <div className="space-y-2">
+                            <Label htmlFor="slug">URL Slug (Optional)</Label>
+                            <Input
+                                id="slug"
+                                name="slug"
+                                placeholder="e.g. spring-2024-survey"
+                            />
+                            <p className="text-xs text-muted-foreground">
+                                Leave blank to auto-generate. Used in public links: /s/[slug]
+                            </p>
+                        </div>
+
+                        <div className="pt-4 flex justify-end">
+                            <Button type="submit" disabled={isLoading}>
+                                {isLoading ? 'Creating...' : 'Create Survey'}
+                            </Button>
+                        </div>
+                    </form>
+                </CardContent>
+            </Card>
+        </div>
+    )
+}
+
+</file>
+
+<file path="src/app/admin/surveys/[slug]/page.tsx">
+import { getAdminStats } from '@/app/actions/admin'
+import { GenerateTokenForm } from '@/components/admin/GenerateTokenForm'
+import { RevokeTokenForm } from '@/components/admin/RevokeTokenForm'
+import { ExportButton } from '@/components/admin/ExportButton'
+import { InviteCreateForm } from '@/components/admin/InviteCreateForm'
+import { InviteLinksList } from '@/components/admin/InviteLinksList'
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
+import { notFound } from 'next/navigation'
+import prisma from '@/lib/prisma'
+
+interface PageProps {
+    params: Promise<{ slug: string }>
+}
+
+export default async function SurveyDashboard(props: PageProps) {
+    const params = await props.params;
+    const { slug } = params;
+
+    // TICKET-21-AUTHZ: Verify admin session and ownership
+    const { requireAdminSession } = await import('@/lib/admin-server')
+    const session = await requireAdminSession()
+
+    const { requireOwnedSurveyBySlug } = await import('@/lib/survey-ownership')
+    const survey = await requireOwnedSurveyBySlug(session, slug)
+
+    // Ticket-15 - Scope stats to this survey
+    const stats = await getAdminStats(survey.id)
+    const surveySlug = slug
+
+    // Phase 11: Query ALL invites for this survey (not just one active)
+    const invites = await prisma.surveyInvite.findMany({
+        where: {
+            token: { surveyId: survey.id }
+        },
+        include: {
+            token: {
+                select: {
+                    usedCount: true,
+                    maxUses: true
+                }
+            }
+        },
+        orderBy: [
+            { disabledAt: 'asc' }, // Active first
+            { createdAt: 'desc' }  // Newest first
+        ]
+    })
+
+    return (
+        <div className="space-y-8">
+            <div>
+                <h1 className="text-3xl font-bold tracking-tight">{survey.title}</h1>
+                <p className="text-muted-foreground">Manage survey tokens and view statistics.</p>
+            </div>
+
+            {/* Stats Row */}
+            <div className="grid gap-4 md:grid-cols-3">
+                <Card>
+                    <CardHeader className="pb-2">
+                        <CardTitle className="text-sm font-medium text-muted-foreground">Total Tokens</CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                        <div className="text-2xl font-bold">{stats.totalTokens}</div>
+                    </CardContent>
+                </Card>
+                {/* Active Drafts Card */}
+                <Card>
+                    <CardHeader className="pb-2">
+                        <CardTitle className="text-sm font-medium text-muted-foreground">Active Drafts</CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                        <div className="text-2xl font-bold text-blue-600">{stats.activeDrafts}</div>
+                    </CardContent>
+                </Card>
+                <Card>
+                    <CardHeader className="pb-2">
+                        <CardTitle className="text-sm font-medium text-muted-foreground">Completed Responses</CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                        <div className="text-2xl font-bold text-green-600">{stats.submittedResponses}</div>
+                    </CardContent>
+                </Card>
+            </div>
+
+            {/* Phase 11: Invite Links Management - Multiple Invites Support */}
+            <div className="grid gap-6 lg:grid-cols-3">
+                <div className="lg:col-span-2">
+                    <Card>
+                        <CardHeader>
+                            <CardTitle>Invite Links</CardTitle>
+                            <CardDescription>
+                                Share links for multiple respondents without exposing tokens
+                            </CardDescription>
+                        </CardHeader>
+                        <CardContent>
+                            <InviteLinksList surveySlug={surveySlug} invites={invites} />
+                        </CardContent>
+                    </Card>
+                </div>
+
+                <div>
+                    <Card>
+                        <CardHeader>
+                            <CardTitle>Create Invite Link</CardTitle>
+                            <CardDescription>
+                                Generate a new shareable link
+                            </CardDescription>
+                        </CardHeader>
+                        <CardContent>
+                            <InviteCreateForm surveySlug={surveySlug} />
+                        </CardContent>
+                    </Card>
+                </div>
+            </div>
+
+            <div className="grid gap-6 md:grid-cols-2">
+                {/* Operations Column */}
+                <div className="space-y-6">
+                    <Card>
+                        <CardHeader>
+                            <CardTitle>Generate Tokens</CardTitle>
+                        </CardHeader>
+                        <CardContent>
+                            <GenerateTokenForm surveySlug={surveySlug} />
+                        </CardContent>
+                    </Card>
+
+                    <Card>
+                        <CardHeader>
+                            <CardTitle>Revoke Tokens</CardTitle>
+                        </CardHeader>
+                        <CardContent>
+                            <RevokeTokenForm surveySlug={surveySlug} />
+                        </CardContent>
+                    </Card>
+                </div>
+
+                {/* Exports Column */}
+                <div className="space-y-6">
+                    <Card>
+                        <CardHeader>
+                            <CardTitle>Data Exports</CardTitle>
+                        </CardHeader>
+                        <CardContent className="space-y-4">
+                            <p className="text-sm text-muted-foreground">
+                                Download detailed CSV reports. Ensure you handle PII responsibly.
+                            </p>
+
+                            <div className="flex flex-col gap-3">
+                                <ExportButton
+                                    href={`/api/export?surveySlug=${surveySlug}`}
+                                    label="Download Raw Responses (CSV)"
+                                    className="w-full justify-start"
+                                />
+                                <ExportButton
+                                    href={`/api/export-scores?surveySlug=${surveySlug}`}
+                                    label="Download Computed Scores (CSV)"
+                                    className="w-full justify-start"
+                                />
+                                <ExportButton
+                                    href={`/api/admin/data-quality?surveySlug=${surveySlug}`}
+                                    label="Download Quality Report (JSON)"
+                                    className="w-full justify-start border-yellow-200 hover:bg-yellow-50 dark:border-yellow-900 dark:hover:bg-yellow-900/10"
+                                    variant="outline"
+                                />
+                                <ExportButton
+                                    href={`/api/export?surveySlug=${surveySlug}&includeDrafts=true`}
+                                    label="Download Raw (Including Drafts)"
+                                    className="w-full justify-start"
+                                />
+                            </div>
+                        </CardContent>
+                    </Card>
+                </div>
+            </div>
+        </div>
+    )
+}
+
+</file>
+
+<file path="src/app/admin/page.tsx">
+import { requireAdminSession } from '@/lib/admin-server'
+import prisma from '@/lib/prisma'
+import Link from 'next/link'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { PlusCircle, FileText, Calendar } from 'lucide-react'
+
+export default async function AdminPage() {
+    const session = await requireAdminSession()
+
+    const surveys = await prisma.survey.findMany({
+        where: { ownerId: session.userId },
+        orderBy: { updatedAt: 'desc' },
+        include: {
+            _count: {
+                select: { responses: true }
+            }
+        }
+    })
+
+    return (
+        <div className="space-y-8">
+            <div className="flex items-center justify-between">
+                <h1 className="text-3xl font-bold tracking-tight">My Surveys</h1>
+                <Button asChild>
+                    <Link href="/admin/surveys/new">
+                        <PlusCircle className="mr-2 h-4 w-4" />
+                        Create Survey
+                    </Link>
+                </Button>
+            </div>
+
+            {surveys.length === 0 ? (
+                <div className="flex min-h-[400px] flex-col items-center justify-center rounded-lg border border-dashed p-8 text-center animate-in fade-in-50">
+                    <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-secondary">
+                        <FileText className="h-6 w-6 text-muted-foreground" />
+                    </div>
+                    <h3 className="mt-4 text-lg font-semibold">No surveys yet</h3>
+                    <p className="mb-4 mt-2 text-sm text-muted-foreground">
+                        You haven't created any surveys. Get started by creating your first one.
+                    </p>
+                    <Button asChild>
+                        <Link href="/admin/surveys/new">Create Survey</Link>
+                    </Button>
+                </div>
+            ) : (
+                <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+                    {surveys.map((survey) => (
+                        <Link key={survey.id} href={`/admin/surveys/${survey.slug}`} className="block h-full">
+                            <Card className="hover:bg-muted/50 transition-colors cursor-pointer h-full">
+                                <CardHeader>
+                                    <div className="space-y-1">
+                                        <CardTitle className="text-xl truncate" title={survey.title}>{survey.title}</CardTitle>
+                                        <CardDescription className="truncate">{survey.slug}</CardDescription>
+                                    </div>
+                                </CardHeader>
+                                <CardContent>
+                                    <div className="flex items-center text-sm text-muted-foreground mb-2">
+                                        <Calendar className="mr-2 h-4 w-4" />
+                                        Updated {new Date(survey.updatedAt).toLocaleDateString()}
+                                    </div>
+                                    <div className="text-sm font-medium">
+                                        {survey._count.responses} responses
+                                    </div>
+                                </CardContent>
+                            </Card>
+                        </Link>
+                    ))}
+                </div>
+            )}
+        </div>
+    )
+}
+
+</file>
+
+<file path="src/app/admin/login/page.tsx">
+'use client'
+
+import { loginAdmin } from '@/app/actions/admin'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { useState } from 'react'
+
+export default function AdminLoginPage() {
+    const [error, setError] = useState('')
+
+    async function handleSubmit(formData: FormData) {
+        const email = formData.get('email') as string
+        const password = formData.get('password') as string
+        const res = await loginAdmin(email, password)
+        if (res?.error) {
+            setError(res.error)
+        } else {
+            // Middleware or action handles redirect, but we can also force navigation here if needed
+            window.location.href = '/admin'
+        }
+    }
+
+    return (
+        <div className="min-h-screen flex items-center justify-center bg-background text-foreground p-4">
+            <div className="w-full max-w-md animate-in fade-in zoom-in-95 duration-700">
+                <div className="bg-card/60 backdrop-blur-xl border border-primary/10 rounded-xl shadow-2xl p-8 space-y-6">
+                    <div className="text-center space-y-2">
+                        <div className="mx-auto w-12 h-12 bg-primary/10 rounded-xl flex items-center justify-center mb-4">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-primary"><rect width="18" height="11" x="3" y="11" rx="2" ry="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></svg>
+                        </div>
+                        <h1 className="text-2xl font-bold tracking-tight">Admin Portal</h1>
+                        <p className="text-sm text-muted-foreground">Restricted access for research coordination.</p>
+                    </div>
+
+                    <form action={handleSubmit} className="space-y-4">
+                        <div className="space-y-2">
+                            <Label htmlFor="email">Email</Label>
+                            <Input
+                                id="email"
+                                name="email"
+                                type="email"
+                                required
+                                className="h-11 bg-background/50 border-primary/20 focus-visible:ring-primary/30"
+                                placeholder="admin@example.com"
+                            />
+                        </div>
+                        <div className="space-y-2">
+                            <Label htmlFor="password">Password</Label>
+                            <Input
+                                id="password"
+                                name="password"
+                                type="password"
+                                required
+                                className="h-11 bg-background/50 border-primary/20 focus-visible:ring-primary/30"
+                                placeholder="••••••••"
+                            />
+                        </div>
+                        {error && (
+                            <div className="p-3 rounded-md bg-destructive/10 text-destructive text-sm text-center font-medium animate-in slide-in-from-top-1">
+                                {error}
+                            </div>
+                        )}
+                        <Button type="submit" className="w-full h-11 shadow-lg shadow-primary/10" size="lg">
+                            Login
+                        </Button>
+                    </form>
+                </div>
+            </div>
+        </div>
+    )
+}
+
+</file>
+
+<file path="src/app/i/[code]/route.ts">
+import { NextRequest, NextResponse } from 'next/server'
+import { cookies } from 'next/headers'
+import prisma from '@/lib/prisma'
+import { RateLimiter } from '@/lib/ratelimit'
+
+/**
+ * Public Invite Entry Route Handler
+ * 
+ * Resolves opaque invite codes to survey tokens server-side.
+ * Tokens are never exposed to the client.
+ * 
+ * Flow:
+ * 1. Normalize invite code
+ * 2. Query SurveyInvite with associated SurveyToken
+ * 3. Validate invite is not disabled or expired
+ * 4. Validate token (same logic as joinSurvey)
+ * 5. Create session and set cookie
+ * 6. Redirect to /s/{slug}/consent
+ */
+export async function GET(
+    request: NextRequest,
+    context: { params: Promise<{ code: string }> }
+) {
+    // Extract and normalize code
+    const { code: rawCode } = await context.params
+    const code = decodeURIComponent(rawCode).trim()
+
+    // Rate limiting by IP (same policy as joinSurvey)
+    const ip = request.headers.get('x-forwarded-for') ||
+        request.headers.get('x-real-ip') ||
+        '127.0.0.1'
+    const limit = process.env.NODE_ENV === 'development' ? 1000 : 10
+    const limitResult = await RateLimiter.limit(ip, limit, 60)
+
+    if (!limitResult.success) {
+        return createErrorPage('Too Many Attempts', 'Please wait a minute before trying again.')
+    }
+
+    // Query invite with associated token and survey
+    const invite = await prisma.surveyInvite.findUnique({
+        where: { code },
+        include: {
+            token: {
+                select: {
+                    id: true,
+                    token: true,
+                    expiresAt: true,
+                    maxUses: true,
+                    usedCount: true,
+                    survey: {
+                        select: {
+                            slug: true
+                        }
+                    }
+                }
+            }
+        }
+    })
+
+    // Fail-closed: Invalid invite code → 404
+    if (!invite) {
+        return createErrorPage('Invite Not Found', 'This invite link does not exist.', 404)
+    }
+
+    // Validate invite is active
+    const now = new Date()
+    const isInviteDisabled = invite.disabledAt !== null
+    const isInviteExpired = invite.expiresAt !== null && invite.expiresAt <= now
+
+    if (isInviteDisabled) {
+        return createErrorPage(
+            'Link Disabled',
+            'This invite link has been disabled and is no longer valid. Please contact the survey administrator for a new invite link.'
+        )
+    }
+
+    if (isInviteExpired) {
+        return createErrorPage(
+            'Link Expired',
+            'This invite link has expired and is no longer available. Please contact the survey administrator for a new invite link.'
+        )
+    }
+
+    // Validate token (same logic as validateToken function)
+    const tokenRecord = invite.token
+    const isTokenExpired = tokenRecord.expiresAt && now > tokenRecord.expiresAt
+    const isTokenExhausted = tokenRecord.usedCount >= tokenRecord.maxUses
+
+    if (isTokenExpired) {
+        return createErrorPage(
+            'Token Expired',
+            'This survey access has expired. Please contact the survey administrator for assistance.'
+        )
+    }
+
+    if (isTokenExhausted) {
+        return createErrorPage(
+            'Token Already Used',
+            'This survey access has already been used. Please contact the survey administrator for assistance.'
+        )
+    }
+
+    // Create session (1 hour TTL, same as joinSurvey)
+    const session = await prisma.surveySession.create({
+        data: {
+            tokenId: tokenRecord.id,
+            expiresAt: new Date(Date.now() + 60 * 60 * 1000) // 1 hour
+        }
+    })
+
+    // Set secure cookie
+    const cookieStore = await cookies()
+    cookieStore.set('survey_session', session.id, {
+        httpOnly: true,
+        path: '/',
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        maxAge: 60 * 60 // 1 hour
+    })
+
+    // Cleanup old secure cookie if it exists
+    cookieStore.delete('survey_token')
+
+    // Redirect to the resolved survey's consent page
+    // Token is NEVER exposed to client - it stays server-side only
+    return NextResponse.redirect(new URL(`/s/${tokenRecord.survey.slug}/consent`, request.url))
+}
+
+/**
+ * Helper function to create error response with HTML page
+ */
+function createErrorPage(title: string, message: string, status: number = 400) {
+    const html = `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>${title}</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-center;
+            background: linear-gradient(to bottom right, #f9fafb, #e5e7eb);
+            padding: 1rem;
+        }
+        .container {
+            max-width: 28rem;
+            width: 100%;
+            background: white;
+            border-radius: 1rem;
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.1);
+            padding: 2rem;
+            text-align: center;
+        }
+        .icon {
+            width: 4rem;
+            height: 4rem;
+            background: #fee2e2;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-center;
+            margin: 0 auto 1.5rem;
+        }
+        .icon svg {
+            width: 2rem;
+            height: 2rem;
+            color: #dc2626;
+        }
+        h1 {
+            font-size: 1.5rem;
+            font-weight: 700;
+            color: #111827;
+            margin-bottom: 0.75rem;
+        }
+        p {
+            font-size: 1rem;
+            color: #6b7280;
+            margin-bottom: 1.5rem;
+        }
+        .note {
+            font-size: 0.875rem;
+            color: #9ca3af;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="icon">
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+            </svg>
+        </div>
+        <h1>${title}</h1>
+        <p>${message}</p>
+    </div>
+</body>
+</html>
+    `
+
+    return new NextResponse(html, {
+        status,
+        headers: {
+            'Content-Type': 'text/html',
+        },
+    })
+}
+
+</file>
+
+<file path="src/app/s/layout.tsx">
+import { AppShell } from '@/components/survey/AppShell'
+import React from 'react'
+
+export default function SurveyLayout({ children }: { children: React.ReactNode }) {
+    return (
+        <AppShell>
+            {children}
+        </AppShell>
+    )
+}
+
+</file>
+
+<file path="src/app/s/[slug]/[sectionOrder]/page.tsx">
+import { SectionForm } from '@/components/survey/SectionForm'
+import { SurveyHeader } from '@/components/survey/SurveyHeader'
+import prisma from '@/lib/prisma'
+import { requireSurveySessionForSlug } from '@/lib/survey-session-guard'
+import { notFound, redirect } from 'next/navigation'
+
+export default async function SectionPage({
+    params,
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+}: {
+    params: Promise<{ slug: string; sectionOrder: string }>
+}) {
+    const { slug, sectionOrder } = await params
+    // NO r: responseId from searchParams
+    const order = parseInt(sectionOrder, 10)
+
+    // Guard: Validate session belongs to this survey
+    const session = await requireSurveySessionForSlug(slug)
+
+    // Get ID from session
+    const responseId = session.responseId
+
+    if (isNaN(order) || !responseId) {
+        redirect('/s/expired')
+    }
+
+    // 1. Fetch survey and section
+    const survey = await prisma.survey.findUnique({
+        where: { slug },
+        include: {
+            sections: {
+                include: { items: true },
+                orderBy: { order: 'asc' }
+            }
+        }
+    })
+
+    if (!survey) notFound()
+
+    const section = survey.sections.find(s => s.order === order)
+    if (!section) {
+        // If order out of bounds, maybe go to review?
+        if (order > survey.sections.length) {
+            redirect(`/s/${slug}/review`)
+        }
+        notFound()
+    }
+
+    // 2. Fetch response to get existing answers
+    const response = await prisma.surveyResponse.findUnique({
+        where: { id: responseId },
+        include: { items: true }
+    })
+
+    if (!response) redirect('/s/expired')
+
+    // Verify Ownership via Session
+    if (!session.responseId || session.responseId !== responseId) {
+        redirect('/s/expired')
+    }
+
+    if (response.status === 'SUBMITTED') redirect(`/s/${slug}/done`)
+
+    // Map answers
+    const answersMap: Record<string, number> = {}
+    response.items.forEach(ans => {
+        answersMap[ans.itemId] = ans.value
+    })
+
+    // Calculate progress (simple section-based)
+    const progress = ((order - 1) / survey.sections.length) * 100
+
+    // Prepare next section URL segment
+    const isLastSection = order === survey.sections.length
+    const nextSectionOrder = isLastSection ? undefined : (order + 1).toString()
+
+    return (
+        <div className="w-full space-y-8">
+            <SurveyHeader
+                title={survey.title}
+                sectionTitle={section.title}
+                progress={progress}
+                sectionIndex={order}
+                totalSections={survey.sections.length}
+            />
+
+            <SectionForm
+                surveySlug={slug}
+                sectionId={section.id}
+                currentSectionOrder={order}
+                nextSectionOrder={nextSectionOrder}
+                isLastSection={isLastSection}
+                items={section.items.map(i => ({
+                    id: i.id,
+                    itemCode: i.itemCode,
+                    prompt: i.prompt,
+                    globalOrder: i.globalOrder,
+                    scaleId: i.scaleId || undefined
+                }))}
+                initialAnswers={answersMap}
+            />
+        </div>
+    )
+}
+
+</file>
+
+<file path="src/app/s/[slug]/done/page.tsx">
+'use client'
+
+import { Button } from '@/components/ui/button'
+import { Card, CardHeader, CardTitle, CardContent, CardFooter } from '@/components/ui/card'
+import Link from 'next/link'
+import { CheckCircle2 } from 'lucide-react'
+
+export default function DonePage() {
+    return (
+        <div className="flex-1 flex flex-col items-center justify-center p-4 animate-in zoom-in-95 duration-500 min-h-[60vh]">
+            <Card className="w-full max-w-lg text-center border-primary/20 bg-card shadow-xl shadow-primary/5">
+                <CardHeader className="flex flex-col items-center pb-6">
+                    <div className="rounded-full bg-primary/10 p-4 mb-4 ring-1 ring-primary/20">
+                        <CheckCircle2 className="h-12 w-12 text-primary" />
+                    </div>
+                    <CardTitle className="text-3xl font-bold tracking-tight text-foreground">Terima Kasih!</CardTitle>
+                </CardHeader>
+                <CardContent>
+                    <p className="text-muted-foreground text-lg leading-relaxed">
+                        Jawaban Anda telah kami terima dan direkam dengan aman. Partisipasi Anda sangat berharga bagi penelitian ini.
+                    </p>
+                    <p className="text-sm text-muted-foreground mt-4">
+                        Anda dapat menutup halaman ini sekarang.
+                    </p>
+                </CardContent>
+                <CardFooter className="justify-center border-t border-border/50 pt-8 pb-8">
+                    <Button variant="outline" asChild size="lg" className="font-semibold shadow-sm hover:bg-muted">
+                        <Link href="/">Kembali ke Beranda</Link>
+                    </Button>
+                </CardFooter>
+            </Card>
+        </div>
+    )
+}
+
+</file>
+
+<file path="src/app/s/[slug]/consent/page.tsx">
+import { ConsentForm } from '@/components/survey/ConsentForm'
+import { requireSurveySessionForSlug } from '@/lib/survey-session-guard'
+import { notFound } from 'next/navigation'
+
+export const dynamic = 'force-dynamic'
+
+export default async function ConsentPage({
+    params,
+}: {
+    params: Promise<{ slug: string }>
+}) {
+    const { slug } = await params
+
+    // Guard: Validate session belongs to this survey
+    const session = await requireSurveySessionForSlug(slug)
+    const survey = session.token.survey
+
+    if (!survey) notFound()
+
+    return (
+        <div className="w-full">
+            <ConsentForm surveySlug={slug} surveyId={survey.id} />
+        </div>
+    )
+}
+
+
+
+</file>
+
+<file path="src/app/s/[slug]/review/page.tsx">
+import { ReviewPanel } from '@/components/survey/ReviewPanel'
+import prisma from '@/lib/prisma'
+import { requireSurveySessionForSlug } from '@/lib/survey-session-guard'
+import { notFound, redirect } from 'next/navigation'
+
+export default async function ReviewPage({
+    params,
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+}: {
+    params: Promise<{ slug: string }>
+}) {
+    const { slug } = await params
+    // NO responseId from URL
+
+    // Guard: Validate session belongs to this survey
+    const session = await requireSurveySessionForSlug(slug)
+
+    // Get responseId from session
+    const responseId = session.responseId
+
+    if (!responseId) {
+        redirect('/s/expired')
+    }
+
+    const survey = await prisma.survey.findUnique({
+        where: { slug },
+        include: {
+            sections: {
+                include: { items: true },
+                orderBy: { order: 'asc' }
+            }
+        }
+    })
+
+    if (!survey) {
+        notFound()
+    }
+
+    const response = await prisma.surveyResponse.findUnique({
+        where: { id: responseId },
+        include: { items: true }
+    })
+
+    if (!response) {
+        redirect('/s/expired')
+    }
+
+    // Ownership Check via Session
+    if (!session.responseId || session.responseId !== responseId) {
+        redirect('/s/expired')
+    }
+
+    if (response.status === 'SUBMITTED') {
+        redirect(`/s/${slug}/done`)
+    }
+
+    // Calculate status per section
+    const sectionsStatus = survey.sections.map(section => {
+        const itemIds = new Set(section.items.map(i => i.id))
+        const answeredItems = response.items.filter(ans => itemIds.has(ans.itemId))
+        const answeredIds = new Set(answeredItems.map(a => a.itemId))
+
+        // Find first missing item
+        const firstMissingItem = section.items.find(item => !answeredIds.has(item.id))
+
+        return {
+            id: section.id,
+            title: section.title,
+            order: section.order,
+            totalItems: section.items.length,
+            answeredCount: answeredItems.length,
+            isComplete: answeredItems.length >= section.items.length,
+            firstMissingItemId: firstMissingItem?.id || null
+        }
+    })
+
+    return (
+        <div className="w-full">
+            <h1 className="text-2xl font-bold text-center mb-8">{survey.title}</h1>
+            <ReviewPanel
+                surveySlug={slug}
+                sections={sectionsStatus}
+            />
+        </div>
+    )
+}
+
+</file>
+
+<file path="src/app/s/[slug]/error.tsx">
+'use client'
+
+import { useEffect } from 'react'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
+import { AlertTriangle } from 'lucide-react'
+
+export default function Error({
+    error,
+    reset,
+}: {
+    error: Error & { digest?: string }
+    reset: () => void
+}) {
+    useEffect(() => {
+        // Log the error to an error reporting service
+        console.error('Survey Error:', error)
+    }, [error])
+
+    // Check if it's a known "Session expired" error to guide them better
+    const isSessionError = error.message.toLowerCase().includes('session') || error.message.toLowerCase().includes('expired')
+
+    if (isSessionError) {
+        return (
+            <div className="flex flex-col items-center justify-center min-h-[60vh] p-4">
+                <Card className="w-full max-w-md border-orange-200 dark:border-orange-900">
+                    <CardHeader className="text-center">
+                        <CardTitle>Masalah Sesi</CardTitle>
+                    </CardHeader>
+                    <CardContent className="text-center">
+                        <p className="text-muted-foreground">
+                            Sesi Anda telah berakhir atau tidak valid. Silakan kembali ke halaman awal untuk melanjutkan.
+                        </p>
+                    </CardContent>
+                    <CardFooter className="flex justify-center gap-4">
+                        <Button onClick={() => window.location.href = '/'}>
+                            Kembali ke Awal
+                        </Button>
+                    </CardFooter>
+                </Card>
+            </div>
+        )
+    }
+
+    return (
+        <div className="flex flex-col items-center justify-center min-h-[60vh] p-4">
+            <Card className="w-full max-w-md border-destructive/50">
+                <CardHeader className="text-center pb-2">
+                    <div className="mx-auto w-12 h-12 bg-destructive/10 rounded-full flex items-center justify-center mb-4">
+                        <AlertTriangle className="w-6 h-6 text-destructive" />
+                    </div>
+                    <CardTitle>Terjadi Kesalahan</CardTitle>
+                </CardHeader>
+                <CardContent className="text-center space-y-2">
+                    <p className="text-muted-foreground">
+                        Kami mengalami kesalahan saat memuat survei.
+                    </p>
+                    <p className="text-xs text-muted-foreground font-mono bg-muted p-2 rounded">
+                        {error.message || 'Unknown Error'}
+                    </p>
+                </CardContent>
+                <CardFooter className="flex justify-center gap-4">
+                    <Button variant="outline" onClick={() => window.location.href = '/'}>
+                        Ke Beranda
+                    </Button>
+                    <Button onClick={() => reset()}>
+                        Coba Lagi
+                    </Button>
+                </CardFooter>
+            </Card>
+        </div>
+    )
+}
+
+</file>
+
+<file path="src/app/s/[slug]/page.tsx">
+// DEPRECATED: /s/[slug] is NOT an entry point.
+// Canonical entry: Home (/) → user inputs token manually.
+// This route exists only to redirect legacy links.
+
+import { redirect } from 'next/navigation'
+
+export default function SurveySlugPage() {
+    redirect('/')
+}
+
+</file>
+
+<file path="src/app/s/expired/page.tsx">
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
+import Link from 'next/link'
+import { AlertCircle } from 'lucide-react'
+
+export default function SessionExpiredPage() {
+    return (
+        <div className="flex-1 flex flex-col items-center justify-center p-4">
+            <Card className="w-full max-w-md shadow-lg border-orange-200 dark:border-orange-900 bg-card">
+                <CardHeader className="text-center pb-6">
+                    <div className="mx-auto w-16 h-16 bg-orange-100 dark:bg-orange-900/20 rounded-full flex items-center justify-center mb-4 ring-1 ring-orange-200 dark:ring-orange-900/40">
+                        <AlertCircle className="w-8 h-8 text-orange-600 dark:text-orange-400" />
+                    </div>
+                    <CardTitle className="text-2xl font-bold text-foreground">Sesi Berakhir</CardTitle>
+                </CardHeader>
+                <CardContent className="text-center space-y-4 pt-4">
+                    <p className="text-muted-foreground">
+                        Demi keamanan, sesi survei Anda telah berakhir karena tidak ada aktivitas.
+                    </p>
+                    <p className="text-sm text-muted-foreground">
+                        Jangan khawatir &mdash; jawaban yang tersimpan sebelumnya aman. Silakan kembali ke halaman utama dan masukkan token Anda untuk melanjutkan.
+                    </p>
+                </CardContent>
+                <CardFooter className="flex justify-center pt-4">
+                    <Button asChild size="lg" className="w-full sm:w-auto min-w-[200px]">
+                        <Link href="/">
+                            Kembali ke Beranda
+                        </Link>
+                    </Button>
+                </CardFooter>
+            </Card>
+        </div>
+    )
+}
+
+</file>
+
+<file path="src/app/layout.tsx">
+import type { Metadata } from "next";
+import { Geist, Geist_Mono } from "next/font/google";
+import "./globals.css";
+import { ThemeProvider } from "@/components/theme-provider";
+
+const geistSans = Geist({
+  variable: "--font-geist-sans",
+  subsets: ["latin"],
+});
+
+const geistMono = Geist_Mono({
+  variable: "--font-geist-mono",
+  subsets: ["latin"],
+});
+
+export const metadata: Metadata = {
+  title: "Research Survey | Yusuf Fadlulloh",
+  description: "Partisipasi dalam survei penelitian tesis mengenai Guru Pendidikan Agama Islam.",
+};
+
+export default function RootLayout({
+  children,
+}: Readonly<{
+  children: React.ReactNode;
+}>) {
+  return (
+    <html lang="id" suppressHydrationWarning>
+      <body
+        className={`${geistSans.variable} ${geistMono.variable} antialiased`}
+        suppressHydrationWarning
+      >
+        <ThemeProvider
+          attribute="class"
+          defaultTheme="system"
+          enableSystem
+          disableTransitionOnChange
+        >
+          {children}
+        </ThemeProvider>
+      </body>
+    </html>
+  );
+}
+
+</file>
+
+<file path="src/app/page.tsx">
+import { Hero } from "@/components/sections/hero";
+import { Timeline } from "@/components/sections/timeline";
+import { About } from "@/components/sections/about";
+import { INSTRUMENT_CONFIG } from "@/lib/instrument_config";
+
+export default function Home() {
+  return (
+    <main className="flex flex-col min-h-screen transition-colors duration-200 bg-background text-foreground font-sans">
+
+      {/* Full Width Hero Gradient */}
+      <div className="flex flex-col items-center justify-start flex-1 w-full gap-12 py-8 hero-bg-gradient md:py-16 lg:gap-20">
+        <div className="w-full max-w-7xl px-4 mx-auto md:px-10 flex flex-col items-center gap-12 lg:gap-20">
+          <Hero />
+
+          <Timeline />
+          <About />
+        </div>
+      </div>
+
+      <footer className="w-full border-t bg-background">
+        <div className="py-6 text-center text-muted-foreground text-sm max-w-7xl mx-auto">
+          © 2024 Research Survey • Yusuf Fadlulloh. All rights reserved.
+        </div>
+      </footer>
+
+    </main>
+  );
+}
+
+</file>
+
+<file path="src/app/globals.css">
+@import "tailwindcss";
+
+/* @plugin "tailwindcss-animate"; */
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  /* --- Base Colors (Light Mode) --- */
+  /* User: background-light (#f6f7f8) */
+  --background: #f6f7f8;
+  /* User: Slate-900 (#0f172a) for text */
+  --foreground: #0f172a;
+
+  /* User: surface-light (#ffffff) -> Used for Cards/Input backgrounds */
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --popover: #ffffff;
+  --popover-foreground: #0f172a;
+
+  /* User: primary (#137fec) */
+  --primary: #137fec;
+  --primary-foreground: #ffffff;
+
+  /* User: text-secondary-light (#64748b) -> Used for Muted text */
+  --secondary: #f1f5f9;
+  --secondary-foreground: #0f172a;
+  --muted: #f1f5f9;
+  --muted-foreground: #64748b;
+  --accent: #f1f5f9;
+  --accent-foreground: #0f172a;
+
+  /* User: border-light (#e5e7eb) */
+  --border: #e5e7eb;
+  --input: #e5e7eb;
+  --ring: #137fec;
+
+  /* Custom Chart Colors (Shadcn default) */
+  --radius: 0.5rem;
+}
+
+.dark {
+  /* --- Base Colors (Dark Mode) --- */
+  /* User: background-dark (#101922) */
+  --background: #101922;
+  --foreground: #ffffff;
+
+  /* User: surface-dark (#192633) */
+  --card: #192633;
+  --card-foreground: #ffffff;
+  --popover: #192633;
+  --popover-foreground: #ffffff;
+
+  --primary: #137fec;
+  --primary-foreground: #ffffff;
+
+  /* User: text-secondary-dark (#92adc9) */
+  --secondary: #1e293b;
+  --secondary-foreground: #ffffff;
+  --muted: #1e293b;
+  --muted-foreground: #92adc9;
+  --accent: #1e293b;
+  --accent-foreground: #ffffff;
+
+  /* User: border-dark (#233648) */
+  --border: #233648;
+  --input: #233648;
+  --ring: #137fec;
+}
+
+@theme {
+  /* Mapping CSS Variables to Tailwind Utility Classes */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --radius-lg: var(--radius);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 4px);
+
+  /* Custom Animation from HTML */
+  --animate-fade-in-up: fadeInUp 0.5s ease-out forwards;
+  --animate-pulse-slow: pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+
+  @keyframes fadeInUp {
+    0% {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+
+    100% {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+}
+
+/* Custom Utilities */
+@utility hero-bg-gradient {
+  background: radial-gradient(circle at top center,
+      rgba(19, 127, 236, 0.15) 0%,
+      rgba(16, 25, 34, 0) 70%);
+}
+
+/* Base Styles */
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans;
+  }
+}
+</file>
+
+<file path="src/app/not-found.tsx">
+
+import { Button } from "@/components/ui/button"
+import Link from "next/link"
+import { FileQuestion } from "lucide-react"
+
+export default function NotFound() {
+    return (
+        <div className="flex flex-col items-center justify-center min-h-[80vh] px-4 text-center animate-in fade-in duration-500">
+            <div className="bg-muted/30 p-6 rounded-full mb-6 ring-1 ring-muted">
+                <FileQuestion className="h-16 w-16 text-muted-foreground" />
+            </div>
+            <h1 className="text-4xl font-extrabold tracking-tight lg:text-5xl mb-4">
+                Halaman Tidak Ditemukan
+            </h1>
+            <p className="text-lg text-muted-foreground max-w-lg mb-8 leading-relaxed">
+                Maaf, halaman yang Anda cari tidak tersedia atau tautan yang Anda gunakan sudah kadaluarsa.
+            </p>
+            <div className="flex gap-4">
+                <Button asChild size="lg" className="font-bold shadow-lg shadow-primary/20">
+                    <Link href="/">Kembali ke Beranda</Link>
+                </Button>
+            </div>
+        </div>
+    )
+}
+
+</file>
+</context_dump>

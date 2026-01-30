@@ -1,26 +1,137 @@
 @import "tailwindcss";
 
+/* @plugin "tailwindcss-animate"; */
+
+@custom-variant dark (&:where(.dark, .dark *));
+
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  /* --- Base Colors (Light Mode) --- */
+  /* User: background-light (#f6f7f8) */
+  --background: #f6f7f8;
+  /* User: Slate-900 (#0f172a) for text */
+  --foreground: #0f172a;
+
+  /* User: surface-light (#ffffff) -> Used for Cards/Input backgrounds */
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --popover: #ffffff;
+  --popover-foreground: #0f172a;
+
+  /* User: primary (#137fec) */
+  --primary: #137fec;
+  --primary-foreground: #ffffff;
+
+  /* User: text-secondary-light (#64748b) -> Used for Muted text */
+  --secondary: #f1f5f9;
+  --secondary-foreground: #0f172a;
+  --muted: #f1f5f9;
+  --muted-foreground: #64748b;
+  --accent: #f1f5f9;
+  --accent-foreground: #0f172a;
+
+  /* User: border-light (#e5e7eb) */
+  --border: #e5e7eb;
+  --input: #e5e7eb;
+  --ring: #137fec;
+
+  /* Custom Chart Colors (Shadcn default) */
+  --radius: 0.5rem;
 }
 
-@theme inline {
+.dark {
+  /* --- Base Colors (Dark Mode) --- */
+  /* User: background-dark (#101922) */
+  --background: #101922;
+  --foreground: #ffffff;
+
+  /* User: surface-dark (#192633) */
+  --card: #192633;
+  --card-foreground: #ffffff;
+  --popover: #192633;
+  --popover-foreground: #ffffff;
+
+  --primary: #137fec;
+  --primary-foreground: #ffffff;
+
+  /* User: text-secondary-dark (#92adc9) */
+  --secondary: #1e293b;
+  --secondary-foreground: #ffffff;
+  --muted: #1e293b;
+  --muted-foreground: #92adc9;
+  --accent: #1e293b;
+  --accent-foreground: #ffffff;
+
+  /* User: border-dark (#233648) */
+  --border: #233648;
+  --input: #233648;
+  --ring: #137fec;
+}
+
+@theme {
+  /* Mapping CSS Variables to Tailwind Utility Classes */
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --radius-lg: var(--radius);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 4px);
+
+  /* Custom Animation from HTML */
+  --animate-fade-in-up: fadeInUp 0.5s ease-out forwards;
+  --animate-pulse-slow: pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+
+  @keyframes fadeInUp {
+    0% {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+
+    100% {
+      opacity: 1;
+      transform: translateY(0);
+    }
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+/* Custom Utilities */
+@utility hero-bg-gradient {
+  background: radial-gradient(circle at top center,
+      rgba(19, 127, 236, 0.15) 0%,
+      rgba(16, 25, 34, 0) 70%);
+}
+
+/* Base Styles */
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans;
+  }
 }

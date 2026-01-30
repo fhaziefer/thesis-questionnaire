@@ -1,0 +1,2985 @@
+<context_dump>
+
+<file path="src/components/theme-provider.tsx">
+"use client"
+
+import * as React from "react"
+import { ThemeProvider as NextThemesProvider } from "next-themes"
+
+export function ThemeProvider({
+    children,
+    ...props
+}: React.ComponentProps<typeof NextThemesProvider>) {
+    return <NextThemesProvider {...props}>{children}</NextThemesProvider>
+}
+
+</file>
+
+<file path="src/components/ui/card.tsx">
+import * as React from "react"
+
+import { cn } from "@/lib/utils"
+
+function Card({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="card"
+      className={cn(
+        "bg-card text-card-foreground flex flex-col gap-6 rounded-xl border py-6 shadow-sm",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function CardHeader({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="card-header"
+      className={cn(
+        "@container/card-header grid auto-rows-min grid-rows-[auto_auto] items-start gap-2 px-6 has-data-[slot=card-action]:grid-cols-[1fr_auto] [.border-b]:pb-6",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function CardTitle({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="card-title"
+      className={cn("leading-none font-semibold", className)}
+      {...props}
+    />
+  )
+}
+
+function CardDescription({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="card-description"
+      className={cn("text-muted-foreground text-sm", className)}
+      {...props}
+    />
+  )
+}
+
+function CardAction({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="card-action"
+      className={cn(
+        "col-start-2 row-span-2 row-start-1 self-start justify-self-end",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function CardContent({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="card-content"
+      className={cn("px-6", className)}
+      {...props}
+    />
+  )
+}
+
+function CardFooter({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="card-footer"
+      className={cn("flex items-center px-6 [.border-t]:pt-6", className)}
+      {...props}
+    />
+  )
+}
+
+export {
+  Card,
+  CardHeader,
+  CardFooter,
+  CardTitle,
+  CardAction,
+  CardDescription,
+  CardContent,
+}
+
+</file>
+
+<file path="src/components/ui/progress.tsx">
+"use client"
+
+import * as React from "react"
+import * as ProgressPrimitive from "@radix-ui/react-progress"
+
+import { cn } from "@/lib/utils"
+
+function Progress({
+  className,
+  value,
+  ...props
+}: React.ComponentProps<typeof ProgressPrimitive.Root>) {
+  return (
+    <ProgressPrimitive.Root
+      data-slot="progress"
+      className={cn(
+        "bg-primary/20 relative h-2 w-full overflow-hidden rounded-full",
+        className
+      )}
+      {...props}
+    >
+      <ProgressPrimitive.Indicator
+        data-slot="progress-indicator"
+        className="bg-primary h-full w-full flex-1 transition-all"
+        style={{ transform: `translateX(-${100 - (value || 0)}%)` }}
+      />
+    </ProgressPrimitive.Root>
+  )
+}
+
+export { Progress }
+
+</file>
+
+<file path="src/components/ui/scroll-area.tsx">
+"use client"
+
+import * as React from "react"
+import * as ScrollAreaPrimitive from "@radix-ui/react-scroll-area"
+
+import { cn } from "@/lib/utils"
+
+function ScrollArea({
+  className,
+  children,
+  ...props
+}: React.ComponentProps<typeof ScrollAreaPrimitive.Root>) {
+  return (
+    <ScrollAreaPrimitive.Root
+      data-slot="scroll-area"
+      className={cn("relative", className)}
+      {...props}
+    >
+      <ScrollAreaPrimitive.Viewport
+        data-slot="scroll-area-viewport"
+        className="focus-visible:ring-ring/50 size-full rounded-[inherit] transition-[color,box-shadow] outline-none focus-visible:ring-[3px] focus-visible:outline-1"
+      >
+        {children}
+      </ScrollAreaPrimitive.Viewport>
+      <ScrollBar />
+      <ScrollAreaPrimitive.Corner />
+    </ScrollAreaPrimitive.Root>
+  )
+}
+
+function ScrollBar({
+  className,
+  orientation = "vertical",
+  ...props
+}: React.ComponentProps<typeof ScrollAreaPrimitive.ScrollAreaScrollbar>) {
+  return (
+    <ScrollAreaPrimitive.ScrollAreaScrollbar
+      data-slot="scroll-area-scrollbar"
+      orientation={orientation}
+      className={cn(
+        "flex touch-none p-px transition-colors select-none",
+        orientation === "vertical" &&
+          "h-full w-2.5 border-l border-l-transparent",
+        orientation === "horizontal" &&
+          "h-2.5 flex-col border-t border-t-transparent",
+        className
+      )}
+      {...props}
+    >
+      <ScrollAreaPrimitive.ScrollAreaThumb
+        data-slot="scroll-area-thumb"
+        className="bg-border relative flex-1 rounded-full"
+      />
+    </ScrollAreaPrimitive.ScrollAreaScrollbar>
+  )
+}
+
+export { ScrollArea, ScrollBar }
+
+</file>
+
+<file path="src/components/ui/label.tsx">
+"use client"
+
+import * as React from "react"
+import * as LabelPrimitive from "@radix-ui/react-label"
+
+import { cn } from "@/lib/utils"
+
+function Label({
+  className,
+  ...props
+}: React.ComponentProps<typeof LabelPrimitive.Root>) {
+  return (
+    <LabelPrimitive.Root
+      data-slot="label"
+      className={cn(
+        "flex items-center gap-2 text-sm leading-none font-medium select-none group-data-[disabled=true]:pointer-events-none group-data-[disabled=true]:opacity-50 peer-disabled:cursor-not-allowed peer-disabled:opacity-50",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+export { Label }
+
+</file>
+
+<file path="src/components/ui/sonner.tsx">
+"use client"
+
+import {
+  CircleCheckIcon,
+  InfoIcon,
+  Loader2Icon,
+  OctagonXIcon,
+  TriangleAlertIcon,
+} from "lucide-react"
+import { useTheme } from "next-themes"
+import { Toaster as Sonner, type ToasterProps } from "sonner"
+
+const Toaster = ({ ...props }: ToasterProps) => {
+  const { theme = "system" } = useTheme()
+
+  return (
+    <Sonner
+      theme={theme as ToasterProps["theme"]}
+      className="toaster group"
+      icons={{
+        success: <CircleCheckIcon className="size-4" />,
+        info: <InfoIcon className="size-4" />,
+        warning: <TriangleAlertIcon className="size-4" />,
+        error: <OctagonXIcon className="size-4" />,
+        loading: <Loader2Icon className="size-4 animate-spin" />,
+      }}
+      style={
+        {
+          "--normal-bg": "var(--popover)",
+          "--normal-text": "var(--popover-foreground)",
+          "--normal-border": "var(--border)",
+          "--border-radius": "var(--radius)",
+        } as React.CSSProperties
+      }
+      {...props}
+    />
+  )
+}
+
+export { Toaster }
+
+</file>
+
+<file path="src/components/ui/alert.tsx">
+import * as React from "react"
+import { cva, type VariantProps } from "class-variance-authority"
+
+import { cn } from "@/lib/utils"
+
+const alertVariants = cva(
+  "relative w-full rounded-lg border px-4 py-3 text-sm grid has-[>svg]:grid-cols-[calc(var(--spacing)*4)_1fr] grid-cols-[0_1fr] has-[>svg]:gap-x-3 gap-y-0.5 items-start [&>svg]:size-4 [&>svg]:translate-y-0.5 [&>svg]:text-current",
+  {
+    variants: {
+      variant: {
+        default: "bg-card text-card-foreground",
+        destructive:
+          "text-destructive bg-card [&>svg]:text-current *:data-[slot=alert-description]:text-destructive/90",
+      },
+    },
+    defaultVariants: {
+      variant: "default",
+    },
+  }
+)
+
+function Alert({
+  className,
+  variant,
+  ...props
+}: React.ComponentProps<"div"> & VariantProps<typeof alertVariants>) {
+  return (
+    <div
+      data-slot="alert"
+      role="alert"
+      className={cn(alertVariants({ variant }), className)}
+      {...props}
+    />
+  )
+}
+
+function AlertTitle({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="alert-title"
+      className={cn(
+        "col-start-2 line-clamp-1 min-h-4 font-medium tracking-tight",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function AlertDescription({
+  className,
+  ...props
+}: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="alert-description"
+      className={cn(
+        "text-muted-foreground col-start-2 grid justify-items-start gap-1 text-sm [&_p]:leading-relaxed",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+export { Alert, AlertTitle, AlertDescription }
+
+</file>
+
+<file path="src/components/ui/radio-group.tsx">
+"use client"
+
+import * as React from "react"
+import * as RadioGroupPrimitive from "@radix-ui/react-radio-group"
+import { CircleIcon } from "lucide-react"
+
+import { cn } from "@/lib/utils"
+
+function RadioGroup({
+  className,
+  ...props
+}: React.ComponentProps<typeof RadioGroupPrimitive.Root>) {
+  return (
+    <RadioGroupPrimitive.Root
+      data-slot="radio-group"
+      className={cn("grid gap-3", className)}
+      {...props}
+    />
+  )
+}
+
+function RadioGroupItem({
+  className,
+  ...props
+}: React.ComponentProps<typeof RadioGroupPrimitive.Item>) {
+  return (
+    <RadioGroupPrimitive.Item
+      data-slot="radio-group-item"
+      className={cn(
+        "border-input text-primary focus-visible:border-ring focus-visible:ring-ring/50 aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive dark:bg-input/30 aspect-square size-4 shrink-0 rounded-full border shadow-xs transition-[color,box-shadow] outline-none focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50",
+        className
+      )}
+      {...props}
+    >
+      <RadioGroupPrimitive.Indicator
+        data-slot="radio-group-indicator"
+        className="relative flex items-center justify-center"
+      >
+        <CircleIcon className="fill-primary absolute top-1/2 left-1/2 size-2 -translate-x-1/2 -translate-y-1/2" />
+      </RadioGroupPrimitive.Indicator>
+    </RadioGroupPrimitive.Item>
+  )
+}
+
+export { RadioGroup, RadioGroupItem }
+
+</file>
+
+<file path="src/components/ui/dialog.tsx">
+"use client"
+
+import * as React from "react"
+import * as DialogPrimitive from "@radix-ui/react-dialog"
+import { XIcon } from "lucide-react"
+
+import { cn } from "@/lib/utils"
+
+function Dialog({
+  ...props
+}: React.ComponentProps<typeof DialogPrimitive.Root>) {
+  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+}
+
+function DialogTrigger({
+  ...props
+}: React.ComponentProps<typeof DialogPrimitive.Trigger>) {
+  return <DialogPrimitive.Trigger data-slot="dialog-trigger" {...props} />
+}
+
+function DialogPortal({
+  ...props
+}: React.ComponentProps<typeof DialogPrimitive.Portal>) {
+  return <DialogPrimitive.Portal data-slot="dialog-portal" {...props} />
+}
+
+function DialogClose({
+  ...props
+}: React.ComponentProps<typeof DialogPrimitive.Close>) {
+  return <DialogPrimitive.Close data-slot="dialog-close" {...props} />
+}
+
+function DialogOverlay({
+  className,
+  ...props
+}: React.ComponentProps<typeof DialogPrimitive.Overlay>) {
+  return (
+    <DialogPrimitive.Overlay
+      data-slot="dialog-overlay"
+      className={cn(
+        "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 z-50 bg-black/50",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function DialogContent({
+  className,
+  children,
+  showCloseButton = true,
+  ...props
+}: React.ComponentProps<typeof DialogPrimitive.Content> & {
+  showCloseButton?: boolean
+}) {
+  return (
+    <DialogPortal data-slot="dialog-portal">
+      <DialogOverlay />
+      <DialogPrimitive.Content
+        data-slot="dialog-content"
+        className={cn(
+          "bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border p-6 shadow-lg duration-200 outline-none sm:max-w-lg",
+          className
+        )}
+        {...props}
+      >
+        {children}
+        {showCloseButton && (
+          <DialogPrimitive.Close
+            data-slot="dialog-close"
+            className="ring-offset-background focus:ring-ring data-[state=open]:bg-accent data-[state=open]:text-muted-foreground absolute top-4 right-4 rounded-xs opacity-70 transition-opacity hover:opacity-100 focus:ring-2 focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
+          >
+            <XIcon />
+            <span className="sr-only">Close</span>
+          </DialogPrimitive.Close>
+        )}
+      </DialogPrimitive.Content>
+    </DialogPortal>
+  )
+}
+
+function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="dialog-header"
+      className={cn("flex flex-col gap-2 text-center sm:text-left", className)}
+      {...props}
+    />
+  )
+}
+
+function DialogFooter({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="dialog-footer"
+      className={cn(
+        "flex flex-col-reverse gap-2 sm:flex-row sm:justify-end",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function DialogTitle({
+  className,
+  ...props
+}: React.ComponentProps<typeof DialogPrimitive.Title>) {
+  return (
+    <DialogPrimitive.Title
+      data-slot="dialog-title"
+      className={cn("text-lg leading-none font-semibold", className)}
+      {...props}
+    />
+  )
+}
+
+function DialogDescription({
+  className,
+  ...props
+}: React.ComponentProps<typeof DialogPrimitive.Description>) {
+  return (
+    <DialogPrimitive.Description
+      data-slot="dialog-description"
+      className={cn("text-muted-foreground text-sm", className)}
+      {...props}
+    />
+  )
+}
+
+export {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogOverlay,
+  DialogPortal,
+  DialogTitle,
+  DialogTrigger,
+}
+
+</file>
+
+<file path="src/components/ui/badge.tsx">
+import * as React from "react"
+import { Slot } from "@radix-ui/react-slot"
+import { cva, type VariantProps } from "class-variance-authority"
+
+import { cn } from "@/lib/utils"
+
+const badgeVariants = cva(
+  "inline-flex items-center justify-center rounded-full border px-2 py-0.5 text-xs font-medium w-fit whitespace-nowrap shrink-0 [&>svg]:size-3 gap-1 [&>svg]:pointer-events-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive transition-[color,box-shadow] overflow-hidden",
+  {
+    variants: {
+      variant: {
+        default:
+          "border-transparent bg-primary text-primary-foreground [a&]:hover:bg-primary/90",
+        secondary:
+          "border-transparent bg-secondary text-secondary-foreground [a&]:hover:bg-secondary/90",
+        destructive:
+          "border-transparent bg-destructive text-white [a&]:hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40 dark:bg-destructive/60",
+        outline:
+          "text-foreground [a&]:hover:bg-accent [a&]:hover:text-accent-foreground",
+      },
+    },
+    defaultVariants: {
+      variant: "default",
+    },
+  }
+)
+
+function Badge({
+  className,
+  variant,
+  asChild = false,
+  ...props
+}: React.ComponentProps<"span"> &
+  VariantProps<typeof badgeVariants> & { asChild?: boolean }) {
+  const Comp = asChild ? Slot : "span"
+
+  return (
+    <Comp
+      data-slot="badge"
+      className={cn(badgeVariants({ variant }), className)}
+      {...props}
+    />
+  )
+}
+
+export { Badge, badgeVariants }
+
+</file>
+
+<file path="src/components/ui/table.tsx">
+import * as React from "react"
+
+import { cn } from "@/lib/utils"
+
+const Table = React.forwardRef<
+    HTMLTableElement,
+    React.HTMLAttributes<HTMLTableElement>
+>(({ className, ...props }, ref) => (
+    <div className="relative w-full overflow-auto">
+        <table
+            ref={ref}
+            className={cn("w-full caption-bottom text-sm", className)}
+            {...props}
+        />
+    </div>
+))
+Table.displayName = "Table"
+
+const TableHeader = React.forwardRef<
+    HTMLTableSectionElement,
+    React.HTMLAttributes<HTMLTableSectionElement>
+>(({ className, ...props }, ref) => (
+    <thead ref={ref} className={cn("[&_tr]:border-b", className)} {...props} />
+))
+TableHeader.displayName = "TableHeader"
+
+const TableBody = React.forwardRef<
+    HTMLTableSectionElement,
+    React.HTMLAttributes<HTMLTableSectionElement>
+>(({ className, ...props }, ref) => (
+    <tbody
+        ref={ref}
+        className={cn("[&_tr:last-child]:border-0", className)}
+        {...props}
+    />
+))
+TableBody.displayName = "TableBody"
+
+const TableFooter = React.forwardRef<
+    HTMLTableSectionElement,
+    React.HTMLAttributes<HTMLTableSectionElement>
+>(({ className, ...props }, ref) => (
+    <tfoot
+        ref={ref}
+        className={cn(
+            "border-t bg-muted/50 font-medium [&>tr]:last:border-b-0",
+            className
+        )}
+        {...props}
+    />
+))
+TableFooter.displayName = "TableFooter"
+
+const TableRow = React.forwardRef<
+    HTMLTableRowElement,
+    React.HTMLAttributes<HTMLTableRowElement>
+>(({ className, ...props }, ref) => (
+    <tr
+        ref={ref}
+        className={cn(
+            "border-b transition-colors hover:bg-muted/50 data-[state=selected]:bg-muted",
+            className
+        )}
+        {...props}
+    />
+))
+TableRow.displayName = "TableRow"
+
+const TableHead = React.forwardRef<
+    HTMLTableCellElement,
+    React.ThHTMLAttributes<HTMLTableCellElement>
+>(({ className, ...props }, ref) => (
+    <th
+        ref={ref}
+        className={cn(
+            "h-12 px-4 text-left align-middle font-medium text-muted-foreground [&:has([role=checkbox])]:pr-0",
+            className
+        )}
+        {...props}
+    />
+))
+TableHead.displayName = "TableHead"
+
+const TableCell = React.forwardRef<
+    HTMLTableCellElement,
+    React.TdHTMLAttributes<HTMLTableCellElement>
+>(({ className, ...props }, ref) => (
+    <td
+        ref={ref}
+        className={cn("p-4 align-middle [&:has([role=checkbox])]:pr-0", className)}
+        {...props}
+    />
+))
+TableCell.displayName = "TableCell"
+
+const TableCaption = React.forwardRef<
+    HTMLTableCaptionElement,
+    React.HTMLAttributes<HTMLTableCaptionElement>
+>(({ className, ...props }, ref) => (
+    <caption
+        ref={ref}
+        className={cn("mt-4 text-sm text-muted-foreground", className)}
+        {...props}
+    />
+))
+TableCaption.displayName = "TableCaption"
+
+export {
+    Table,
+    TableHeader,
+    TableBody,
+    TableFooter,
+    TableHead,
+    TableRow,
+    TableCell,
+    TableCaption,
+}
+
+</file>
+
+<file path="src/components/ui/separator.tsx">
+"use client"
+
+import * as React from "react"
+import * as SeparatorPrimitive from "@radix-ui/react-separator"
+
+import { cn } from "@/lib/utils"
+
+function Separator({
+  className,
+  orientation = "horizontal",
+  decorative = true,
+  ...props
+}: React.ComponentProps<typeof SeparatorPrimitive.Root>) {
+  return (
+    <SeparatorPrimitive.Root
+      data-slot="separator"
+      decorative={decorative}
+      orientation={orientation}
+      className={cn(
+        "bg-border shrink-0 data-[orientation=horizontal]:h-px data-[orientation=horizontal]:w-full data-[orientation=vertical]:h-full data-[orientation=vertical]:w-px",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+export { Separator }
+
+</file>
+
+<file path="src/components/ui/button.tsx">
+import * as React from "react"
+import { Slot } from "@radix-ui/react-slot"
+import { cva, type VariantProps } from "class-variance-authority"
+
+import { cn } from "@/lib/utils"
+
+const buttonVariants = cva(
+  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-all disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 shrink-0 [&_svg]:shrink-0 outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive",
+  {
+    variants: {
+      variant: {
+        default: "bg-primary text-primary-foreground hover:bg-primary/90",
+        destructive:
+          "bg-destructive text-white hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40 dark:bg-destructive/60",
+        outline:
+          "border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground dark:bg-input/30 dark:border-input dark:hover:bg-input/50",
+        secondary:
+          "bg-secondary text-secondary-foreground hover:bg-secondary/80",
+        ghost:
+          "hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50",
+        link: "text-primary underline-offset-4 hover:underline",
+      },
+      size: {
+        default: "h-9 px-4 py-2 has-[>svg]:px-3",
+        sm: "h-8 rounded-md gap-1.5 px-3 has-[>svg]:px-2.5",
+        lg: "h-10 rounded-md px-6 has-[>svg]:px-4",
+        icon: "size-9",
+        "icon-sm": "size-8",
+        "icon-lg": "size-10",
+      },
+    },
+    defaultVariants: {
+      variant: "default",
+      size: "default",
+    },
+  }
+)
+
+function Button({
+  className,
+  variant = "default",
+  size = "default",
+  asChild = false,
+  ...props
+}: React.ComponentProps<"button"> &
+  VariantProps<typeof buttonVariants> & {
+    asChild?: boolean
+  }) {
+  const Comp = asChild ? Slot : "button"
+
+  return (
+    <Comp
+      data-slot="button"
+      data-variant={variant}
+      data-size={size}
+      className={cn(buttonVariants({ variant, size, className }))}
+      {...props}
+    />
+  )
+}
+
+export { Button, buttonVariants }
+
+</file>
+
+<file path="src/components/ui/checkbox.tsx">
+"use client"
+
+import * as React from "react"
+import * as CheckboxPrimitive from "@radix-ui/react-checkbox"
+import { Check } from "lucide-react"
+
+import { cn } from "@/lib/utils"
+
+const Checkbox = React.forwardRef<
+    React.ElementRef<typeof CheckboxPrimitive.Root>,
+    React.ComponentPropsWithoutRef<typeof CheckboxPrimitive.Root>
+>(({ className, ...props }, ref) => (
+    <CheckboxPrimitive.Root
+        ref={ref}
+        className={cn(
+            "peer h-4 w-4 shrink-0 rounded-sm border border-primary ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground",
+            className
+        )}
+        {...props}
+    >
+        <CheckboxPrimitive.Indicator
+            className={cn("flex items-center justify-center text-current")}
+        >
+            <Check className="h-4 w-4" />
+        </CheckboxPrimitive.Indicator>
+    </CheckboxPrimitive.Root>
+))
+Checkbox.displayName = CheckboxPrimitive.Root.displayName
+
+export { Checkbox }
+
+</file>
+
+<file path="src/components/ui/input.tsx">
+import * as React from "react"
+
+import { cn } from "@/lib/utils"
+
+function Input({ className, type, ...props }: React.ComponentProps<"input">) {
+  return (
+    <input
+      type={type}
+      data-slot="input"
+      className={cn(
+        "file:text-foreground placeholder:text-muted-foreground selection:bg-primary selection:text-primary-foreground dark:bg-input/30 border-input h-9 w-full min-w-0 rounded-md border bg-transparent px-3 py-1 text-base shadow-xs transition-[color,box-shadow] outline-none file:inline-flex file:h-7 file:border-0 file:bg-transparent file:text-sm file:font-medium disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 md:text-sm",
+        "focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]",
+        "aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+export { Input }
+
+</file>
+
+<file path="src/components/ui/skeleton.tsx">
+import { cn } from "@/lib/utils"
+
+function Skeleton({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="skeleton"
+      className={cn("bg-accent animate-pulse rounded-md", className)}
+      {...props}
+    />
+  )
+}
+
+export { Skeleton }
+
+</file>
+
+<file path="src/components/sections/hero.tsx">
+
+'use client'
+
+import { useState } from 'react'
+import { Key, ArrowRight, Loader2 } from "lucide-react"
+import { Input } from "@/components/ui/input"
+import { Button } from "@/components/ui/button"
+import { useRouter } from 'next/navigation'
+import { joinSurvey } from '@/app/actions/survey'
+import { toast } from 'sonner'
+
+export function Hero() {
+    const router = useRouter()
+    const [token, setToken] = useState('')
+    const [isLoading, setIsLoading] = useState(false)
+    const [inlineError, setInlineError] = useState<string | null>(null)
+
+    const handleJoin = async (e: React.FormEvent) => {
+        e.preventDefault()
+        setInlineError(null)
+
+        // Normalize: Trim and Uppercase
+        const normalizedToken = token.trim().toUpperCase()
+
+        if (!normalizedToken) return
+
+        setIsLoading(true)
+
+        try {
+            // Token-only flow: Server validates, resolves survey, sets cookie, and redirects
+            // Note: If successful, redirect() will throw and navigation happens automatically
+            await joinSurvey(normalizedToken)
+            // If we reach here, there was an error (redirect throws on success)
+        } catch (err: any) {
+            // Check if it's a Next.js redirect (which is expected on success)
+            if (err?.digest?.startsWith('NEXT_REDIRECT')) {
+                // This is expected - the redirect is happening
+                // Don't set loading to false, let the navigation complete
+                return
+            }
+
+            // If we get here, it's an actual error
+            const errorMessage = err?.message || "Terjadi kesalahan jaringan"
+            toast.error(errorMessage)
+            setInlineError(errorMessage)
+            setIsLoading(false)
+        }
+    }
+
+    return (
+        <section className="flex flex-col items-center w-full max-w-3xl gap-8 text-center animate-fade-in-up">
+            <div className="flex flex-col items-center gap-4">
+                <div className="inline-flex items-center gap-2 px-3 py-1 text-xs font-semibold tracking-wide uppercase border rounded-full bg-primary/10 border-primary/20 text-primary">
+                    <span className="w-2 h-2 rounded-full bg-primary animate-pulse-slow"></span>
+                    Penelitian Akademik 2024
+                </div>
+                <h1 className="text-4xl font-black leading-tight tracking-tight md:text-5xl lg:text-6xl">
+                    Research Survey <br />
+                    <span className="text-primary">Yusuf Fadlulloh</span>
+                </h1>
+                <p className="max-w-2xl text-base font-normal leading-relaxed md:text-lg text-muted-foreground">
+                    Studi mendalam mengenai tantangan dan peluang bagi Guru Pendidikan Agama Islam di era digital. Partisipasi Anda sangat berharga untuk pengembangan kurikulum masa depan.
+                </p>
+            </div>
+
+            {/* Token Input Card */}
+            <div className="w-full max-w-xl p-2 shadow-xl border rounded-xl bg-card shadow-blue-900/5 dark:shadow-black/20">
+                <form onSubmit={handleJoin} className="flex flex-col items-stretch w-full gap-2 sm:flex-row">
+                    <div className="relative flex-1 group">
+                        <div className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none">
+                            <Key className={`w-5 h-5 transition-colors ${inlineError ? 'text-destructive' : 'text-muted-foreground group-focus-within:text-primary'}`} />
+                        </div>
+                        <Input
+                            type="text"
+                            placeholder="Masukkan Token Akses Anda"
+                            value={token}
+                            autoFocus
+                            autoComplete="off"
+                            data-1p-ignore
+                            onChange={(e) => {
+                                setToken(e.target.value)
+                                if (inlineError) setInlineError(null)
+                            }}
+                            disabled={isLoading}
+                            data-testid="token-input"
+                            className={`block w-full h-12 pl-10 pr-3 text-sm font-medium transition-all border-0 rounded-lg shadow-none bg-background placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:bg-card uppercase ${inlineError ? 'ring-2 ring-destructive bg-destructive/5 placeholder:text-destructive/50' : 'focus-visible:ring-primary'}`}
+                        />
+                    </div>
+                    <Button
+                        type="submit"
+                        disabled={!token || isLoading}
+                        data-testid="start-survey-button"
+                        className="flex items-center justify-center gap-2 h-12 px-6 text-sm font-bold tracking-wide text-white transition-all rounded-lg shadow-lg bg-primary hover:bg-blue-600 shadow-primary/25 hover:shadow-primary/40 w-full sm:w-auto min-w-[140px]"
+                    >
+                        {isLoading ? (
+                            <>
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                                <span>Memeriksa...</span>
+                            </>
+                        ) : (
+                            <>
+                                Mulai Survey
+                                <ArrowRight className="w-4 h-4" />
+                            </>
+                        )}
+                    </Button>
+                </form>
+            </div>
+
+            <div className="flex flex-col gap-1 items-center">
+                {inlineError && (
+                    <p className="text-sm font-medium text-destructive animate-in fade-in slide-in-from-top-1">
+                        {inlineError}
+                    </p>
+                )}
+                <p className="text-xs text-muted-foreground">
+                    *Token Akses diperlukan untuk menjamin validitas dan keamanan data responden.
+                </p>
+            </div>
+        </section>
+    );
+}
+
+
+</file>
+
+<file path="src/components/sections/timeline.tsx">
+import { Lock, ClipboardList, CheckCircle } from "lucide-react";
+import { cn } from "@/lib/utils";
+
+const steps = [
+    {
+        icon: Lock,
+        title: "Validasi Token",
+        desc: "Verifikasi kode akses unik",
+        active: true,
+    },
+    {
+        icon: ClipboardList,
+        title: "Pengisian Kuesioner",
+        desc: "~10-15 Menit pengerjaan",
+        active: false,
+    },
+    {
+        icon: CheckCircle,
+        title: "Selesai",
+        desc: "Data tersimpan otomatis",
+        active: false,
+    },
+];
+
+export function Timeline() {
+    return (
+        <section className="w-full max-w-4xl px-4 md:px-0">
+            <div className="relative grid grid-cols-1 gap-8 md:grid-cols-3 md:gap-6">
+                {/* Connecting line for desktop */}
+                <div className="absolute top-6 left-0 hidden md:block w-full h-[2px] bg-border -z-10 transform translate-y-1/2" />
+
+                {steps.map((step, index) => (
+                    <div key={index} className="flex flex-col items-center gap-4 text-center group">
+                        <div className={cn(
+                            "w-14 h-14 rounded-full flex items-center justify-center shadow-lg relative z-10 transition-colors border-2 bg-card",
+                            step.active
+                                ? "border-primary text-primary"
+                                : "border-border text-muted-foreground group-hover:border-primary group-hover:text-primary"
+                        )}>
+                            <step.icon className="w-6 h-6" />
+                        </div>
+                        <div className="flex flex-col gap-1">
+                            <h3 className="text-base font-bold">{step.title}</h3>
+                            <p className="text-sm text-muted-foreground">{step.desc}</p>
+                        </div>
+                    </div>
+                ))}
+            </div>
+        </section>
+    );
+}
+
+</file>
+
+<file path="src/components/sections/about.tsx">
+import { Lock, ShieldCheck, GraduationCap } from "lucide-react";
+import { Button } from "@/components/ui/button";
+
+const features = [
+    {
+        icon: Lock,
+        title: "Data Terenkripsi",
+        desc: "Seluruh data yang dikumpulkan dilindungi dengan enkripsi AES-256 untuk keamanan maksimal.",
+    },
+    {
+        icon: ShieldCheck,
+        title: "Anonimitas Terjamin",
+        desc: "Identitas partisipan dirahasiakan sepenuhnya dan hanya digunakan untuk keperluan agregasi statistik.",
+    },
+    {
+        icon: GraduationCap,
+        title: "Kontribusi Akademik",
+        desc: "Jawaban Anda berkontribusi langsung pada pengembangan literatur dan kebijakan pendidikan Islam.",
+    },
+];
+
+export function About() {
+    return (
+        <section id="about" className="flex flex-col w-full max-w-5xl gap-10 py-10 px-4 border-t md:px-0">
+            <div className="flex flex-col items-start justify-between gap-8 md:flex-row">
+                <div className="flex flex-col max-w-xl gap-4">
+                    <h2 className="text-2xl font-bold tracking-tight md:text-3xl">Tentang Penelitian</h2>
+                    <p className="leading-relaxed text-muted-foreground">
+                        Penelitian ini bertujuan untuk mengumpulkan data terstruktur demi meningkatkan kualitas pendidikan agama. Kami menggunakan pendekatan kuantitatif untuk memetakan kebutuhan guru di lapangan.
+                    </p>
+                </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
+                {features.map((feature, index) => (
+                    <div key={index} className="flex flex-col gap-4 p-6 transition-colors border rounded-xl bg-card hover:border-primary/50">
+                        <div className="flex items-center justify-center w-12 h-12 rounded-lg bg-primary/10 text-primary">
+                            <feature.icon className="w-6 h-6" />
+                        </div>
+                        <div className="flex flex-col gap-2">
+                            <h3 className="text-lg font-bold">{feature.title}</h3>
+                            <p className="text-sm leading-relaxed text-muted-foreground">
+                                {feature.desc}
+                            </p>
+                        </div>
+                    </div>
+                ))}
+            </div>
+            <div className="flex flex-col items-center justify-center w-full pt-8 mt-10 border-t">
+                <Button
+                    variant="ghost"
+                    className="h-10 px-8 text-sm font-bold rounded-lg bg-primary/5 text-primary hover:bg-primary/10 hover:text-primary"
+                >
+                    Login Peneliti
+                </Button>
+            </div>
+        </section>
+    );
+}
+
+</file>
+
+<file path="src/components/admin/InviteLinksList.tsx">
+'use client'
+
+import { useState, useTransition } from 'react'
+import { Button } from '@/components/ui/button'
+import { Copy, X, RotateCw, Eye, EyeOff } from 'lucide-react'
+import { toast } from 'sonner'
+import {
+    disableInviteLink,
+    rotateInviteToken
+} from '@/app/actions/admin'
+import {
+    Table,
+    TableBody,
+    TableCell,
+    TableHead,
+    TableHeader,
+    TableRow,
+} from '@/components/ui/table'
+import { Badge } from '@/components/ui/badge'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+
+interface InviteLinksListProps {
+    surveySlug: string
+    invites: Array<{
+        id: string
+        code: string
+        label: string | null
+        createdAt: Date
+        disabledAt: Date | null
+        token: {
+            usedCount: number
+            maxUses: number
+        }
+    }>
+}
+
+export function InviteLinksList({ surveySlug, invites }: InviteLinksListProps) {
+    const [isPending, startTransition] = useTransition()
+    const [showCodes, setShowCodes] = useState<Record<string, boolean>>({})
+    const [rotatingId, setRotatingId] = useState<string | null>(null)
+    const [rotateMaxUses, setRotateMaxUses] = useState(50)
+
+    const buildInviteUrl = (code: string) => {
+        if (typeof window === 'undefined') return ''
+        return `${window.location.origin}/i/${code}`
+    }
+
+    const handleCopyLink = (code: string) => {
+        navigator.clipboard.writeText(buildInviteUrl(code))
+        toast.success('Invite link copied to clipboard!')
+    }
+
+    const handleCopyCode = (code: string) => {
+        navigator.clipboard.writeText(code)
+        toast.success('Invite code copied!')
+    }
+
+    const toggleShowCode = (inviteId: string) => {
+        setShowCodes(prev => ({
+            ...prev,
+            [inviteId]: !prev[inviteId]
+        }))
+    }
+
+    const handleDisable = (inviteId: string, label: string | null) => {
+        const confirmMessage = `Are you sure you want to disable ${label ? `"${label}"` : 'this invite link'}? New entries will be rejected, but active drafts can still be submitted.`
+
+        if (!confirm(confirmMessage)) {
+            return
+        }
+
+        startTransition(async () => {
+            const result = await disableInviteLink(inviteId, surveySlug)
+
+            if (result.error) {
+                toast.error(result.error)
+            } else {
+                toast.success('Invite link disabled successfully!')
+            }
+        })
+    }
+
+    const handleRotate = (inviteId: string) => {
+        startTransition(async () => {
+            const result = await rotateInviteToken(
+                inviteId,
+                surveySlug,
+                rotateMaxUses
+            )
+
+            if (result.error) {
+                toast.error(result.error)
+            } else {
+                toast.success('Token rotated successfully! New entries will use the new token.')
+                setRotatingId(null)
+                setRotateMaxUses(50)
+            }
+        })
+    }
+
+    if (invites.length === 0) {
+        return (
+            <div className="text-center py-8 text-muted-foreground">
+                <p>No invite links yet. Create one to get started.</p>
+            </div>
+        )
+    }
+
+    return (
+        <div className="space-y-4">
+            <Table>
+                <TableHeader>
+                    <TableRow>
+                        <TableHead>Label / Code</TableHead>
+                        <TableHead>Usage</TableHead>
+                        <TableHead>Created</TableHead>
+                        <TableHead>Status</TableHead>
+                        <TableHead className="text-right">Actions</TableHead>
+                    </TableRow>
+                </TableHeader>
+                <TableBody>
+                    {invites.map((invite) => (
+                        <TableRow key={invite.id}>
+                            <TableCell>
+                                <div className="space-y-1">
+                                    {invite.label && (
+                                        <div className="font-medium">{invite.label}</div>
+                                    )}
+                                    <div className="flex items-center gap-2">
+                                        {showCodes[invite.id] ? (
+                                            <>
+                                                <code className="text-xs bg-muted px-2 py-1 rounded">
+                                                    {invite.code}
+                                                </code>
+                                                <Button
+                                                    variant="ghost"
+                                                    size="sm"
+                                                    onClick={() => handleCopyCode(invite.code)}
+                                                >
+                                                    <Copy className="w-3 h-3" />
+                                                </Button>
+                                                <Button
+                                                    variant="ghost"
+                                                    size="sm"
+                                                    onClick={() => toggleShowCode(invite.id)}
+                                                >
+                                                    <EyeOff className="w-3 h-3" />
+                                                </Button>
+                                            </>
+                                        ) : (
+                                            <Button
+                                                variant="ghost"
+                                                size="sm"
+                                                onClick={() => toggleShowCode(invite.id)}
+                                            >
+                                                <Eye className="w-3 h-3 mr-1" />
+                                                Show Code
+                                            </Button>
+                                        )}
+                                    </div>
+                                </div>
+                            </TableCell>
+                            <TableCell>
+                                <div className="text-sm">
+                                    {invite.token.usedCount} / {invite.token.maxUses}
+                                </div>
+                            </TableCell>
+                            <TableCell>
+                                <div className="text-sm text-muted-foreground">
+                                    {new Date(invite.createdAt).toLocaleDateString()}
+                                </div>
+                            </TableCell>
+                            <TableCell>
+                                {invite.disabledAt ? (
+                                    <Badge variant="destructive">Disabled</Badge>
+                                ) : (
+                                    <Badge variant="default">Active</Badge>
+                                )}
+                            </TableCell>
+                            <TableCell className="text-right">
+                                {invite.disabledAt ? (
+                                    <span className="text-xs text-muted-foreground">
+                                        Disabled {new Date(invite.disabledAt).toLocaleDateString()}
+                                    </span>
+                                ) : (
+                                    <div className="flex justify-end gap-2">
+                                        <Button
+                                            variant="outline"
+                                            size="sm"
+                                            onClick={() => handleCopyLink(invite.code)}
+                                            disabled={isPending}
+                                        >
+                                            <Copy className="w-4 h-4 mr-1" />
+                                            Copy Link
+                                        </Button>
+
+                                        {rotatingId === invite.id ? (
+                                            <div className="flex gap-2 items-center">
+                                                <Input
+                                                    type="number"
+                                                    min="1"
+                                                    max="1000"
+                                                    value={rotateMaxUses}
+                                                    onChange={(e) => setRotateMaxUses(parseInt(e.target.value) || 50)}
+                                                    className="w-20"
+                                                    placeholder="50"
+                                                />
+                                                <Button
+                                                    size="sm"
+                                                    onClick={() => handleRotate(invite.id)}
+                                                    disabled={isPending}
+                                                >
+                                                    Confirm
+                                                </Button>
+                                                <Button
+                                                    variant="ghost"
+                                                    size="sm"
+                                                    onClick={() => setRotatingId(null)}
+                                                    disabled={isPending}
+                                                >
+                                                    Cancel
+                                                </Button>
+                                            </div>
+                                        ) : (
+                                            <>
+                                                <Button
+                                                    variant="outline"
+                                                    size="sm"
+                                                    onClick={() => {
+                                                        setRotatingId(invite.id)
+                                                        setRotateMaxUses(invite.token.maxUses)
+                                                    }}
+                                                    disabled={isPending}
+                                                >
+                                                    <RotateCw className="w-4 h-4 mr-1" />
+                                                    Rotate
+                                                </Button>
+                                                <Button
+                                                    variant="outline"
+                                                    size="sm"
+                                                    onClick={() => handleDisable(invite.id, invite.label)}
+                                                    disabled={isPending}
+                                                    className="text-destructive hover:bg-destructive/10"
+                                                >
+                                                    <X className="w-4 h-4 mr-1" />
+                                                    Disable
+                                                </Button>
+                                            </>
+                                        )}
+                                    </div>
+                                )}
+                            </TableCell>
+                        </TableRow>
+                    ))}
+                </TableBody>
+            </Table>
+        </div>
+    )
+}
+
+</file>
+
+<file path="src/components/admin/ExportButton.tsx">
+'use client'
+
+import { Button } from '@/components/ui/button'
+import { FileDown, Loader2 } from 'lucide-react'
+import { useState } from 'react'
+
+interface ExportButtonProps {
+    href: string
+    label: string
+    variant?: "default" | "destructive" | "outline" | "secondary" | "ghost" | "link"
+    className?: string
+    icon?: React.ReactNode
+}
+
+export function ExportButton({ href, label, variant = "outline", className, icon }: ExportButtonProps) {
+    const [isLoading, setIsLoading] = useState(false)
+
+    const handleClick = () => {
+        setIsLoading(true)
+        // Reset loading state after a reasonable timeout (e.g. 3s)
+        // since we can't detect when a download starts/finishes easily via simple link click
+        setTimeout(() => setIsLoading(false), 3000)
+    }
+
+    return (
+        <Button
+            asChild
+            variant={variant}
+            className={className}
+            onClick={handleClick}
+            disabled={isLoading}
+        >
+            <a href={href} target="_blank" rel="noopener noreferrer">
+                {isLoading ? (
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                ) : icon ? (
+                    icon
+                ) : (
+                    <FileDown className="mr-2 h-4 w-4" />
+                )}
+                {isLoading ? 'Preparing...' : label}
+            </a>
+        </Button>
+    )
+}
+
+</file>
+
+<file path="src/components/admin/GenerateTokenForm.tsx">
+'use client'
+
+import { generateTokens } from '@/app/actions/admin'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { useState } from 'react'
+import { toast } from 'sonner'
+
+export function GenerateTokenForm({ surveySlug }: { surveySlug: string }) {
+    const [isLoading, setIsLoading] = useState(false)
+
+    async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+        event.preventDefault()
+        setIsLoading(true)
+        const formData = new FormData(event.currentTarget)
+
+        try {
+            const res = await generateTokens(null, formData)
+            if (res?.error) {
+                toast.error(res.error)
+            } else if (res?.success) {
+                toast.success(`Generated ${res.count} tokens successfully`)
+                    ; (event.target as HTMLFormElement).reset()
+            }
+        } catch (e) {
+            toast.error('Failed to generate tokens')
+        } finally {
+            setIsLoading(false)
+        }
+    }
+
+    return (
+        <form onSubmit={handleSubmit} className="space-y-4">
+            <input type="hidden" name="surveySlug" value={surveySlug} />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                    <Label htmlFor="prefix">Prefix</Label>
+                    <Input id="prefix" name="prefix" placeholder="ADM" defaultValue="ADM" required />
+                </div>
+                <div className="space-y-2">
+                    <Label htmlFor="count">Count</Label>
+                    <Input id="count" name="count" type="number" min="1" max="100" defaultValue="1" required />
+                </div>
+            </div>
+            <div className="space-y-2">
+                <Label htmlFor="maxUses">Max Uses</Label>
+                <Input id="maxUses" name="maxUses" type="number" min="1" defaultValue="1" required />
+            </div>
+            <Button type="submit" disabled={isLoading} className="w-full">
+                {isLoading ? 'Generating...' : 'Generate Tokens'}
+            </Button>
+        </form>
+    )
+}
+
+</file>
+
+<file path="src/components/admin/InviteLinkCard.tsx">
+'use client'
+
+import { useState, useTransition } from 'react'
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Copy, X, RotateCw, Plus, Eye, EyeOff } from 'lucide-react'
+import { toast } from 'sonner'
+import {
+    createInviteLinkForSurvey,
+    disableInviteLink,
+    rotateInviteToken
+} from '@/app/actions/admin'
+
+interface InviteLinkCardProps {
+    surveySlug: string
+    activeInvite?: {
+        id: string
+        code: string
+        label: string | null
+        createdAt: Date
+        token: {
+            usedCount: number
+            maxUses: number
+        }
+    } | null
+}
+
+export function InviteLinkCard({ surveySlug, activeInvite }: InviteLinkCardProps) {
+    const [isPending, startTransition] = useTransition()
+    const [showCreateForm, setShowCreateForm] = useState(false)
+    const [maxUses, setMaxUses] = useState(50)
+    const [label, setLabel] = useState('')
+    const [rotateMaxUses, setRotateMaxUses] = useState(50)
+    const [showRotateForm, setShowRotateForm] = useState(false)
+    const [showInviteCode, setShowInviteCode] = useState(false)
+
+    const inviteUrl = activeInvite
+        ? `${typeof window !== 'undefined' ? window.location.origin : ''}/i/${activeInvite.code}`
+        : ''
+
+    const handleCopyLink = () => {
+        navigator.clipboard.writeText(inviteUrl)
+        toast.success('Invite link copied to clipboard!')
+    }
+
+    const handleCopyCode = () => {
+        if (activeInvite) {
+            navigator.clipboard.writeText(activeInvite.code)
+            toast.success('Invite code copied!')
+        }
+    }
+
+    const handleCreate = () => {
+        startTransition(async () => {
+            const result = await createInviteLinkForSurvey(
+                surveySlug,
+                maxUses,
+                label || undefined
+            )
+
+            if (result.error) {
+                toast.error(result.error)
+            } else {
+                toast.success('Invite link created successfully!')
+                setShowCreateForm(false)
+                setLabel('')
+                setMaxUses(50)
+            }
+        })
+    }
+
+    const handleDisable = () => {
+        if (!activeInvite) return
+
+        if (!confirm('Are you sure you want to disable this invite link? New entries will be rejected, but active drafts can still be submitted.')) {
+            return
+        }
+
+        startTransition(async () => {
+            const result = await disableInviteLink(activeInvite.id, surveySlug)
+
+            if (result.error) {
+                toast.error(result.error)
+            } else {
+                toast.success('Invite link disabled successfully!')
+            }
+        })
+    }
+
+    const handleRotate = () => {
+        if (!activeInvite) return
+
+        startTransition(async () => {
+            const result = await rotateInviteToken(
+                activeInvite.id,
+                surveySlug,
+                rotateMaxUses
+            )
+
+            if (result.error) {
+                toast.error(result.error)
+            } else {
+                toast.success('Token rotated successfully! New entries will use the new token.')
+                setShowRotateForm(false)
+                setRotateMaxUses(50)
+            }
+        })
+    }
+
+    return (
+        <Card>
+            <CardHeader>
+                <CardTitle>Invite Link</CardTitle>
+                <CardDescription>
+                    Share a single link for multiple respondents without exposing tokens
+                </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+                {!activeInvite ? (
+                    // No active invite - show create form
+                    showCreateForm ? (
+                        <div className="space-y-4">
+                            <div className="space-y-2">
+                                <Label htmlFor="label">Label (Optional)</Label>
+                                <Input
+                                    id="label"
+                                    placeholder="e.g., Batch A, January Survey"
+                                    value={label}
+                                    onChange={(e) => setLabel(e.target.value)}
+                                    disabled={isPending}
+                                />
+                            </div>
+
+                            <div className="space-y-2">
+                                <Label htmlFor="maxUses">Max Uses</Label>
+                                <Input
+                                    id="maxUses"
+                                    type="number"
+                                    min="1"
+                                    max="1000"
+                                    value={maxUses}
+                                    onChange={(e) => setMaxUses(parseInt(e.target.value) || 50)}
+                                    disabled={isPending}
+                                />
+                                <p className="text-xs text-muted-foreground">
+                                    How many times this invite can be used (1-1000)
+                                </p>
+                            </div>
+
+                            <div className="flex gap-2">
+                                <Button
+                                    onClick={handleCreate}
+                                    disabled={isPending}
+                                    className="flex-1"
+                                >
+                                    {isPending ? 'Creating...' : 'Create Invite Link'}
+                                </Button>
+                                <Button
+                                    variant="outline"
+                                    onClick={() => setShowCreateForm(false)}
+                                    disabled={isPending}
+                                >
+                                    Cancel
+                                </Button>
+                            </div>
+                        </div>
+                    ) : (
+                        <div className="text-center py-8">
+                            <p className="text-sm text-muted-foreground mb-4">
+                                No active invite link. Create one to allow respondents to enter via a single shared link.
+                            </p>
+                            <Button onClick={() => setShowCreateForm(true)}>
+                                <Plus className="w-4 h-4 mr-2" />
+                                Create Invite Link
+                            </Button>
+                        </div>
+                    )
+                ) : (
+                    // Active invite exists - show details and actions
+                    <div className="space-y-4">
+                        {/* Invite URL */}
+                        <div className="space-y-2">
+                            <Label>Invite URL</Label>
+                            <div className="flex gap-2">
+                                <Input
+                                    value={inviteUrl}
+                                    readOnly
+                                    className="font-mono text-sm"
+                                />
+                                <Button
+                                    variant="outline"
+                                    size="icon"
+                                    onClick={handleCopyLink}
+                                    title="Copy link"
+                                >
+                                    <Copy className="w-4 h-4" />
+                                </Button>
+                            </div>
+                        </div>
+
+                        {/* Invite Code (Hidden by default for security) */}
+                        <div className="space-y-2">
+                            <div className="flex items-center justify-between">
+                                <Label>Invite Code</Label>
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => setShowInviteCode(!showInviteCode)}
+                                >
+                                    {showInviteCode ? (
+                                        <>
+                                            <EyeOff className="w-4 h-4 mr-1" />
+                                            Hide
+                                        </>
+                                    ) : (
+                                        <>
+                                            <Eye className="w-4 h-4 mr-1" />
+                                            Show
+                                        </>
+                                    )}
+                                </Button>
+                            </div>
+                            {showInviteCode && (
+                                <div className="flex gap-2">
+                                    <Input
+                                        value={activeInvite.code}
+                                        readOnly
+                                        className="font-mono text-sm"
+                                    />
+                                    <Button
+                                        variant="outline"
+                                        size="icon"
+                                        onClick={handleCopyCode}
+                                        title="Copy code"
+                                    >
+                                        <Copy className="w-4 h-4" />
+                                    </Button>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Stats */}
+                        <div className="grid grid-cols-2 gap-4 p-4 bg-muted rounded-lg">
+                            <div>
+                                <p className="text-sm text-muted-foreground">Uses</p>
+                                <p className="text-2xl font-bold">
+                                    {activeInvite.token.usedCount} / {activeInvite.token.maxUses}
+                                </p>
+                            </div>
+                            <div>
+                                <p className="text-sm text-muted-foreground">Created</p>
+                                <p className="text-sm font-medium">
+                                    {new Date(activeInvite.createdAt).toLocaleDateString()}
+                                </p>
+                            </div>
+                        </div>
+
+                        {activeInvite.label && (
+                            <div>
+                                <Label>Label</Label>
+                                <p className="text-sm mt-1">{activeInvite.label}</p>
+                            </div>
+                        )}
+
+                        {/* Rotate Form */}
+                        {showRotateForm ? (
+                            <div className="space-y-4 p-4 border rounded-lg">
+                                <div className="space-y-2">
+                                    <Label htmlFor="rotateMaxUses">New Max Uses</Label>
+                                    <Input
+                                        id="rotateMaxUses"
+                                        type="number"
+                                        min="1"
+                                        max="1000"
+                                        value={rotateMaxUses}
+                                        onChange={(e) => setRotateMaxUses(parseInt(e.target.value) || 50)}
+                                        disabled={isPending}
+                                    />
+                                    <p className="text-xs text-muted-foreground">
+                                        Fresh quota for new entries. Active drafts will keep using their original token.
+                                    </p>
+                                </div>
+                                <div className="flex gap-2">
+                                    <Button
+                                        onClick={handleRotate}
+                                        disabled={isPending}
+                                        className="flex-1"
+                                    >
+                                        {isPending ? 'Rotating...' : 'Confirm Rotate'}
+                                    </Button>
+                                    <Button
+                                        variant="outline"
+                                        onClick={() => setShowRotateForm(false)}
+                                        disabled={isPending}
+                                    >
+                                        Cancel
+                                    </Button>
+                                </div>
+                            </div>
+                        ) : (
+                            // Actions
+                            <div className="flex gap-2">
+                                <Button
+                                    variant="outline"
+                                    onClick={() => setShowRotateForm(true)}
+                                    disabled={isPending}
+                                    className="flex-1"
+                                >
+                                    <RotateCw className="w-4 h-4 mr-2" />
+                                    Rotate Token
+                                </Button>
+                                <Button
+                                    variant="outline"
+                                    onClick={handleDisable}
+                                    disabled={isPending}
+                                    className="flex-1 text-destructive hover:bg-destructive/10"
+                                >
+                                    <X className="w-4 h-4 mr-2" />
+                                    Disable
+                                </Button>
+                            </div>
+                        )}
+                    </div>
+                )}
+            </CardContent>
+        </Card>
+    )
+}
+
+</file>
+
+<file path="src/components/admin/InviteCreateForm.tsx">
+'use client'
+
+import { useState, useTransition } from 'react'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { toast } from 'sonner'
+import { createInviteLinkForSurvey } from '@/app/actions/admin'
+import { Plus } from 'lucide-react'
+
+interface InviteCreateFormProps {
+    surveySlug: string
+}
+
+export function InviteCreateForm({ surveySlug }: InviteCreateFormProps) {
+    const [isPending, startTransition] = useTransition()
+    const [maxUses, setMaxUses] = useState(50)
+    const [label, setLabel] = useState('')
+
+    const handleSubmit = (e: React.FormEvent) => {
+        e.preventDefault()
+
+        startTransition(async () => {
+            const result = await createInviteLinkForSurvey(
+                surveySlug,
+                maxUses,
+                label || undefined
+            )
+
+            if (result.error) {
+                toast.error(result.error)
+            } else {
+                toast.success('Invite link created successfully!')
+                setLabel('')
+                setMaxUses(50)
+            }
+        })
+    }
+
+    return (
+        <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="space-y-2">
+                <Label htmlFor="label">Label (Optional)</Label>
+                <Input
+                    id="label"
+                    placeholder="e.g., Batch A - January 2026"
+                    value={label}
+                    onChange={(e) => setLabel(e.target.value)}
+                    disabled={isPending}
+                />
+                <p className="text-xs text-muted-foreground">
+                    Descriptive name to identify this invite link
+                </p>
+            </div>
+
+            <div className="space-y-2">
+                <Label htmlFor="maxUses">Max Uses</Label>
+                <Input
+                    id="maxUses"
+                    type="number"
+                    min="1"
+                    max="1000"
+                    value={maxUses}
+                    onChange={(e) => setMaxUses(parseInt(e.target.value) || 50)}
+                    disabled={isPending}
+                />
+                <p className="text-xs text-muted-foreground">
+                    How many times this invite can be used (1-1000)
+                </p>
+            </div>
+
+            <Button
+                type="submit"
+                disabled={isPending}
+                className="w-full"
+            >
+                <Plus className="w-4 h-4 mr-2" />
+                {isPending ? 'Creating...' : 'Create Invite Link'}
+            </Button>
+        </form>
+    )
+}
+
+</file>
+
+<file path="src/components/admin/RevokeTokenForm.tsx">
+'use client'
+
+import { revokeTokens } from '@/app/actions/admin'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { useState } from 'react'
+import { toast } from 'sonner'
+
+export function RevokeTokenForm({ surveySlug }: { surveySlug: string }) {
+    const [isLoading, setIsLoading] = useState(false)
+
+    async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+        event.preventDefault()
+        if (!confirm('Are you sure? This will EXPIRE (disable) all tokens starting with this prefix.')) return
+
+        setIsLoading(true)
+        const formData = new FormData(event.currentTarget)
+
+        try {
+            const res = await revokeTokens(null, formData)
+            if (res?.error) {
+                toast.error(res.error)
+            } else if (res?.success) {
+                toast.success(`Expired ${res.count} tokens`)
+                    ; (event.target as HTMLFormElement).reset()
+            }
+        } catch (e) {
+            toast.error('Failed to expire tokens')
+        } finally {
+            setIsLoading(false)
+        }
+    }
+
+    return (
+        <form onSubmit={handleSubmit} className="space-y-4">
+            <input type="hidden" name="surveySlug" value={surveySlug} />
+            <div className="space-y-2">
+                <Label htmlFor="revoke-prefix">Prefix to Token Search</Label>
+                <Input id="revoke-prefix" name="prefix" placeholder="TEST" required minLength={3} />
+                <p className="text-xs text-muted-foreground">Will expire all tokens starting with this string.</p>
+            </div>
+            <Button type="submit" variant="destructive" disabled={isLoading} className="w-full">
+                {isLoading ? 'Expiring...' : 'Expire Batch'}
+            </Button>
+        </form>
+    )
+}
+
+</file>
+
+<file path="src/components/survey/ConsentForm.tsx">
+'use client'
+
+import { useState } from 'react'
+import { useRouter } from 'next/navigation'
+import { createOrResumeResponse } from '@/app/actions/survey'
+import { toast } from 'sonner'
+
+// UI Components
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { ScrollArea } from '@/components/ui/scroll-area'
+import { cn } from '@/lib/utils'
+
+// Icons
+import {
+    Loader2,
+    Timer,
+    ShieldCheck,
+    HeartHandshake,
+    ArrowRight
+} from 'lucide-react'
+import { ConsentTextContent } from './ConsentTextContent'
+
+
+interface ConsentFormProps {
+    surveySlug: string
+    surveyId: string
+}
+
+export function ConsentForm({ surveySlug, surveyId }: ConsentFormProps) {
+    const router = useRouter()
+    const [isLoading, setIsLoading] = useState(false)
+    const [hasRead, setHasRead] = useState(false)
+
+    const handleAgree = async () => {
+        if (!hasRead) {
+            toast.warning("Silakan centang persetujuan terlebih dahulu.")
+            return
+        }
+
+        setIsLoading(true)
+        try {
+            const result = await createOrResumeResponse(surveyId)
+
+            if (result.success && result.response) {
+                if (result.isResume) {
+                    toast.success("Melanjutkan sesi Anda sebelumnya...")
+                    const lastSection = result.response.lastSectionOrder || 1
+                    router.push(`/s/${surveySlug}/${lastSection}`)
+                } else {
+                    router.push(`/s/${surveySlug}/1`)
+                }
+            } else {
+                toast.error(result.error || "Gagal memulai sesi")
+                setIsLoading(false)
+            }
+        } catch {
+            toast.error("Terjadi kesalahan jaringan")
+            setIsLoading(false)
+        }
+    }
+
+    const handleDecline = () => {
+        toast.info("Anda memilih untuk tidak melanjutkan.")
+        router.push('/')
+    }
+
+    return (
+        <div className="flex flex-col items-center justify-center w-full min-h-screen md:h-[calc(100vh-2rem)] animate-in fade-in zoom-in-95 duration-500 py-8 md:py-0">
+            <div className="w-full max-w-5xl flex flex-col gap-6 h-full justify-center px-4 md:px-0">
+
+                {/* Main Card Container */}
+                <div className="bg-card border border-border rounded-xl shadow-2xl overflow-hidden flex flex-col md:flex-row h-auto md:h-[85vh] min-h-[auto] md:min-h-[600px]">
+
+                    {/* LEFT SIDEBAR: Context & Summary */}
+                    <div className="w-full md:w-1/3 bg-muted/30 border-b md:border-b-0 md:border-r border-border p-6 md:p-8 flex flex-col justify-between shrink-0">
+                        <div>
+                            <div className="mb-8">
+                                <h2 className="text-2xl font-bold tracking-tight text-foreground mb-3">
+                                    Research Survey (Informed Consent)
+                                </h2>
+                                <p className="text-sm text-muted-foreground leading-relaxed">
+                                    Dokumen ini menjelaskan hak Anda sebagai peserta penelitian, prosedur pengumpulan data, dan langkah perlindungan privasi yang kami terapkan.
+                                </p>
+                            </div>
+
+                            <div className="space-y-6">
+                                <div className="flex gap-4 items-start">
+                                    <div className="p-2 rounded-full bg-background border shadow-sm text-primary">
+                                        <Timer className="w-4 h-4" />
+                                    </div>
+                                    <div>
+                                        <h4 className="text-sm font-semibold text-foreground">Durasi</h4>
+                                        <p className="text-xs text-muted-foreground mt-0.5">~15-20 menit pengerjaan.</p>
+                                    </div>
+                                </div>
+                                <div className="flex gap-4 items-start">
+                                    <div className="p-2 rounded-full bg-background border shadow-sm text-primary">
+                                        <ShieldCheck className="w-4 h-4" />
+                                    </div>
+                                    <div>
+                                        <h4 className="text-sm font-semibold text-foreground">Keamanan Data</h4>
+                                        <p className="text-xs text-muted-foreground mt-0.5">Enkripsi AES-256 & Anonim.</p>
+                                    </div>
+                                </div>
+                                <div className="flex gap-4 items-start">
+                                    <div className="p-2 rounded-full bg-background border shadow-sm text-primary">
+                                        <HeartHandshake className="w-4 h-4" />
+                                    </div>
+                                    <div>
+                                        <h4 className="text-sm font-semibold text-foreground">Sukarela</h4>
+                                        <p className="text-xs text-muted-foreground mt-0.5">Dapat mengundurkan diri kapan saja.</p>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="hidden md:block mt-8 pt-6 border-t border-border/50">
+                            <p className="text-xs text-muted-foreground">
+                                Jika ada pertanyaan, silakan hubungi <a className="text-primary hover:underline" href="mailto:M20251003127@siswa.upsi.edu.my">M20251003127@siswa.upsi.edu.my</a>
+                            </p>
+                        </div>
+                    </div>
+
+                    {/* RIGHT CONTENT: Scrollable Document */}
+                    <div className="w-full md:w-2/3 flex flex-col h-full overflow-hidden bg-card">
+
+                        {/* Scrollable Text Area (Desktop Only Scroll, Mobile Full Height) */}
+                        <div className="flex-1 min-h-0 relative">
+                            {/* 
+                                Mobile: Remove ScrollArea constraint, allow natural flow.
+                                Desktop: Use ScrollArea for fixed layout.
+                            */}
+                            <div className="block md:hidden pb-6">
+                                <div className="p-6 text-sm leading-relaxed text-muted-foreground space-y-8">
+                                    {/* Mobile Content (Duplicate of inside ScrollArea for structure, but ideally same component) 
+                                        Actually, we can just conditionally render the ScrollArea wrapper.
+                                        But Radix ScrollArea renders a div. Let's just control the wrapper height.
+                                    */}
+                                    <ConsentTextContent />
+                                </div>
+                            </div>
+
+                            <ScrollArea className="hidden md:block h-full">
+                                <div className="p-6 md:p-8 text-sm leading-relaxed text-muted-foreground space-y-8 max-w-2xl mx-auto">
+                                    <ConsentTextContent />
+                                    <div className="h-4"></div>
+                                </div>
+                            </ScrollArea>
+                        </div>
+
+                        {/* Sticky Footer Actions */}
+                        <div className="flex-none p-6 border-t border-border bg-card z-20 shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)]">
+                            <div className="max-w-2xl mx-auto flex flex-col gap-4">
+
+                                {/* Agreement Checkbox */}
+                                <div className={cn(
+                                    "flex items-start gap-3 p-4 rounded-xl border-2 transition-all cursor-pointer group shadow-sm",
+                                    hasRead
+                                        ? "bg-primary/5 border-primary/20 shadow-primary/5"
+                                        : "bg-background border-muted hover:border-primary/30 hover:bg-muted/30"
+                                )}>
+                                    <Checkbox
+                                        id="consent-check"
+                                        checked={hasRead}
+                                        onCheckedChange={(checked) => setHasRead(checked as boolean)}
+                                        className="mt-1 data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground border-muted-foreground/30"
+                                    />
+                                    <label
+                                        htmlFor="consent-check"
+                                        className="text-sm text-foreground/80 cursor-pointer select-none leading-tight"
+                                    >
+                                        Saya telah membaca informasi di atas, memahami hak saya sebagai responden, dan dengan ini <span className="font-bold text-foreground">menyetujui</span> untuk berpartisipasi dalam penelitian ini secara sukarela.
+                                    </label>
+                                </div>
+
+                                {/* Action Buttons */}
+                                <div className="flex items-center justify-end gap-3 pt-2">
+                                    <Button
+                                        variant="ghost"
+                                        onClick={handleDecline}
+                                        disabled={isLoading}
+                                        className="text-muted-foreground hover:text-foreground"
+                                    >
+                                        Batal
+                                    </Button>
+                                    <Button
+                                        onClick={handleAgree}
+                                        disabled={isLoading || !hasRead}
+                                        className="pl-6 pr-4 font-bold shadow-lg shadow-primary/20"
+                                    >
+                                        {isLoading ? (
+                                            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                                        ) : (
+                                            <>
+                                                Lanjutkan
+                                                <ArrowRight className="ml-2 h-4 w-4" />
+                                            </>
+                                        )}
+                                    </Button>
+                                </div>
+                            </div>
+                        </div>
+
+                    </div>
+                </div>
+            </div>
+        </div>
+    )
+}
+
+</file>
+
+<file path="src/components/survey/ConsentTextContent.tsx">
+export function ConsentTextContent() {
+    return (
+        <>
+            <section className="space-y-3">
+                <h4 className="text-sm font-bold uppercase tracking-wider text-primary mb-2 flex items-center gap-3">
+                    <span className="flex items-center justify-center w-6 h-6 rounded-full bg-primary/10 text-xs font-bold text-primary">1</span>
+                    Judul Penelitian
+                </h4>
+                <div className="space-y-2 pl-9 border-l-2 border-primary/10 ml-3">
+                    <p className="font-medium italic text-foreground leading-relaxed">
+                        &quot;The Influence of Job Demands and Resources on Islamic Education Teachers&#39; Well-Being by Self-Efficacy and Pedagogical Competence&quot;
+                    </p>
+                    <p className="text-muted-foreground/80 text-sm">
+                        (Pengaruh Tuntutan dan Sumber Daya Pekerjaan Terhadap Kesejahteraan Guru Pendidikan Islam Melalui Efikasi Diri dan Kompetensi Pedagogis)
+                    </p>
+                </div>
+            </section>
+
+            <section className="space-y-3">
+                <h4 className="text-sm font-bold uppercase tracking-wider text-primary mb-2 flex items-center gap-3">
+                    <span className="flex items-center justify-center w-6 h-6 rounded-full bg-primary/10 text-xs font-bold text-primary">2</span>
+                    Tujuan Penelitian
+                </h4>
+                <p className="pl-9 text-muted-foreground leading-relaxed">
+                    Penelitian ini bertujuan untuk mengenal pasti tahap kesiapan teknologi dan tantangan metodologi pengajaran yang dihadapi oleh Guru Pendidikan Agama Islam (GPAI) dalam era digital masa kini.
+                </p>
+            </section>
+
+            <section className="space-y-3">
+                <h4 className="text-sm font-bold uppercase tracking-wider text-primary mb-2 flex items-center gap-3">
+                    <span className="flex items-center justify-center w-6 h-6 rounded-full bg-primary/10 text-xs font-bold text-primary">3</span>
+                    Prosedur Partisipasi
+                </h4>
+                <p className="pl-9 text-muted-foreground leading-relaxed">
+                    Anda akan diminta untuk menjawab satu set kuesioner secara daring. Kuesioner ini mencakup pertanyaan tentang tuntutan pekerjaan, sumber daya pekerjaan, dan kesejahteraan.
+                </p>
+            </section>
+
+            <section className="space-y-3">
+                <h4 className="text-sm font-bold uppercase tracking-wider text-primary mb-2 flex items-center gap-3">
+                    <span className="flex items-center justify-center w-6 h-6 rounded-full bg-primary/10 text-xs font-bold text-primary">4</span>
+                    Risiko dan Manfaat
+                </h4>
+                <p className="pl-9 text-muted-foreground leading-relaxed">
+                    Tidak ada risiko yang diketahui dalam penelitian ini. Masukan Anda akan berkontribusi pada pemahaman yang lebih baik tentang psikologi organisasi pendidikan.
+                </p>
+            </section>
+
+            <section className="space-y-3">
+                <h4 className="text-sm font-bold uppercase tracking-wider text-primary mb-2 flex items-center gap-3">
+                    <span className="flex items-center justify-center w-6 h-6 rounded-full bg-primary/10 text-xs font-bold text-primary">5</span>
+                    Kerahasiaan dan Privasi
+                </h4>
+                <p className="pl-9 text-muted-foreground leading-relaxed">
+                    Segala informasi yang diberikan bersifat <strong className="text-foreground">RAHASIA</strong>. Kami tidak menyimpan alamat IP mentah. Akses dikelola melalui token unik satu kali pakai. Identitas Anda tidak akan dipublikasikan.
+                </p>
+            </section>
+        </>
+    )
+}
+
+</file>
+
+<file path="src/components/survey/AppShell.tsx">
+import React from 'react'
+
+interface AppShellProps {
+    children: React.ReactNode
+}
+
+export function AppShell({ children }: AppShellProps) {
+    return (
+        <div className="min-h-screen bg-background text-foreground flex flex-col items-center">
+            <main className="w-full max-w-3xl px-4 flex-1 flex flex-col">
+                {children}
+            </main>
+
+        </div>
+    )
+}
+
+</file>
+
+<file path="src/components/survey/InterruptionHandler.tsx">
+'use client'
+
+import { useEffect, useState } from 'react'
+import { toast } from 'sonner'
+
+interface InterruptionHandlerProps {
+    isDirty?: boolean // If true, warn before closing tab
+}
+
+export function InterruptionHandler({ isDirty = false }: InterruptionHandlerProps) {
+    const [isOffline, setIsOffline] = useState(false)
+
+    // 1. Unload Warning (Prevent closing tab if unsaved)
+    useEffect(() => {
+        const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+            if (isDirty) {
+                e.preventDefault()
+                // Chrome requires returnValue to be set
+                e.returnValue = ''
+                return ''
+            }
+        }
+
+        window.addEventListener('beforeunload', handleBeforeUnload)
+        return () => window.removeEventListener('beforeunload', handleBeforeUnload)
+    }, [isDirty])
+
+    // 2. Offline Detection
+    useEffect(() => {
+        const handleOnline = () => {
+            setIsOffline(false)
+            toast.success('Back online', {
+                description: 'Your connection has been restored.',
+                duration: 3000
+            })
+        }
+
+        const handleOffline = () => {
+            setIsOffline(true)
+            toast.warning('You are offline', {
+                description: 'Please check your internet connection. Do not close this tab until you are back online to ensure your answers are saved.',
+                duration: Infinity, // Keep visible until online
+                id: 'offline-toast' // Unique ID to dismiss/update
+            })
+        }
+
+        // Initial check
+        if (!navigator.onLine) {
+            setIsOffline(true)
+        }
+
+        window.addEventListener('online', handleOnline)
+        window.addEventListener('offline', handleOffline)
+
+        return () => {
+            window.removeEventListener('online', handleOnline)
+            window.removeEventListener('offline', handleOffline)
+        }
+    }, [])
+
+    return null // Logic only component
+}
+
+</file>
+
+<file path="src/components/survey/QuestionItem.tsx">
+'use client'
+
+import { LikertScale } from './LikertScale'
+import { cn } from '@/lib/utils'
+
+interface QuestionItemProps {
+    itemId: string
+    itemCode: string
+    prompt: string
+    value?: number
+    onChange: (val: number) => void
+    isError?: boolean
+    className?: string
+    options?: { value: number; label: string }[]
+}
+
+export function QuestionItem({ itemId, itemCode, prompt, value, onChange, isError, className, options }: QuestionItemProps) {
+    const errorId = `${itemId}-error`
+
+    return (
+        <fieldset
+            className={cn("p-4 md:p-5 rounded-xl border bg-card text-card-foreground shadow-sm animate-in fade-in slide-in-from-bottom-2 duration-300 motion-reduce:animate-none",
+                isError && "border-destructive/50 bg-destructive/5",
+                className
+            )}
+            aria-describedby={isError ? errorId : undefined}
+        >
+            <legend className="sr-only">
+                {itemCode} {prompt}
+            </legend>
+
+            <div className="flex items-start gap-3 md:gap-4 mb-3 md:mb-4 max-w-prose" aria-hidden="true">
+                <span className="text-xs md:text-sm font-mono text-muted-foreground mt-1 shrink-0 select-none">
+                    {itemCode}
+                </span>
+                <h3 className="text-base md:text-lg font-medium leading-normal">
+                    {prompt}
+                </h3>
+            </div>
+
+            <LikertScale
+                value={value}
+                onChange={onChange}
+                options={options}
+                itemId={itemCode} // Use itemCode for reliable, readable unique IDs
+                aria-describedby={isError ? errorId : undefined}
+            />
+
+            {isError && (
+                <p
+                    id={errorId}
+                    className="text-sm text-destructive mt-3 font-medium animate-pulse"
+                >
+                    Please select an option.
+                </p>
+            )}
+        </fieldset>
+    )
+}
+
+</file>
+
+<file path="src/components/survey/SectionForm.tsx">
+'use client'
+
+import { Loader2, AlertCircle, WifiOff, CheckCircle2 } from 'lucide-react'
+import React, { useState, useEffect, useRef } from 'react'
+import { useRouter } from 'next/navigation'
+import { QuestionItem } from './QuestionItem'
+import { Button } from '@/components/ui/button'
+import { updateProgress } from '@/app/actions/survey'
+import { toast } from 'sonner'
+import { InterruptionHandler } from './InterruptionHandler'
+import { INSTRUMENT_CONFIG } from '@/lib/instrument_config'
+import { useOnlineStatus } from '@/hooks/useOnlineStatus'
+
+import { useSurveyAutoSave } from '@/hooks/useSurveyAutoSave'
+
+interface ItemData {
+    id: string
+    itemCode: string
+    prompt: string
+    globalOrder: number
+    scaleId?: string
+}
+
+interface SectionFormProps {
+    surveySlug: string
+    sectionId: string
+    currentSectionOrder: number
+    nextSectionOrder?: string
+    isLastSection: boolean
+    items: ItemData[]
+    initialAnswers: Record<string, number>
+}
+
+export function SectionForm({
+    surveySlug,
+    sectionId,
+    currentSectionOrder,
+    nextSectionOrder,
+    isLastSection,
+    items,
+    initialAnswers
+}: SectionFormProps) {
+    const router = useRouter()
+    const [answers, setAnswers] = useState<Record<string, number>>(initialAnswers)
+    const [errors, setErrors] = useState<Record<string, boolean>>({})
+    const [isNavigating, setIsNavigating] = useState(false)
+    const isOnline = useOnlineStatus()
+
+    // Autosave Hook
+    const { save, flush, status: saveStatus } = useSurveyAutoSave({
+        onSaveError: (itemId, errorCodeOrMsg) => {
+            // Check for error CODE first (deterministic)
+            if (errorCodeOrMsg === 'SESSION_EXPIRED') {
+                router.push('/s/expired')
+                return
+            }
+            toast.error(`Question ${items.find(i => i.id === itemId)?.itemCode}: ${errorCodeOrMsg}`)
+        }
+    })
+
+    // Handle value change
+    const handleChange = (itemId: string, value: number) => {
+        setAnswers(prev => ({ ...prev, [itemId]: value }))
+
+        // Clear error if exists
+        if (errors[itemId]) {
+            setErrors(prev => {
+                const newErrors = { ...prev }
+                delete newErrors[itemId]
+                return newErrors
+            })
+        }
+
+        // Trigger autosave
+        save(itemId, value)
+    }
+
+    const handleNext = async () => {
+        if (!isOnline) {
+            toast.error("Anda sedang offline. Mohon periksa koneksi internet.")
+            return
+        }
+
+        // Validate all answered locally first
+        const newErrors: Record<string, boolean> = {}
+        let hasError = false
+
+        items.forEach(item => {
+            if (!answers[item.id]) {
+                newErrors[item.id] = true
+                hasError = true
+            }
+        })
+
+        if (hasError) {
+            setErrors(newErrors)
+            toast.error("Mohon jawab semua pertanyaan sebelum melanjutkan.")
+            // Scroll to first error
+            const firstErrorId = items.find(i => newErrors[i.id])?.id
+            if (firstErrorId) {
+                document.getElementById(`item-${firstErrorId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+            }
+            return
+        }
+
+        setIsNavigating(true)
+
+        // flush pending saves
+        try {
+            await flush()
+        } catch (e) {
+            console.error("Flush failed", e)
+            setIsNavigating(false)
+            toast.error("Gagal menyimpan jawaban. Mohon periksa koneksi.")
+            return
+        }
+
+        // Calculate progress to save
+        const targetOrder = nextSectionOrder
+            ? parseInt(nextSectionOrder, 10)
+            : currentSectionOrder + 1
+
+        // Optimistically update progress
+        try {
+            await updateProgress(targetOrder)
+        } catch (e) {
+            console.error("Failed to update progress", e)
+        }
+
+        if (isLastSection) {
+            router.push(`/s/${surveySlug}/review`)
+        } else if (nextSectionOrder) {
+            // Use order for routing
+            router.push(`/s/${surveySlug}/${nextSectionOrder}`)
+        }
+    }
+
+    // Check for pending saves
+    const hasPendingSaves = Object.values(saveStatus).some(s => s === 'pending' || s === 'saving')
+    const hasErrors = Object.values(saveStatus).some(s => s === 'error')
+
+    // Determine Global Status Message
+    let statusMessage: React.ReactNode = null
+
+    const [showSaved, setShowSaved] = useState(false)
+
+    const wasSavingRef = React.useRef(false)
+    useEffect(() => {
+        const isSaving = Object.values(saveStatus).some(s => s === 'saving')
+        if (isSaving) {
+            wasSavingRef.current = true
+        } else if (wasSavingRef.current && !hasErrors) {
+            wasSavingRef.current = false
+            setShowSaved(true)
+            const timer = setTimeout(() => setShowSaved(false), 2000)
+            return () => clearTimeout(timer)
+        }
+    }, [saveStatus, hasErrors])
+
+    if (!isOnline) {
+        statusMessage = (
+            <div className="flex items-center justify-center gap-2 bg-yellow-100 dark:bg-yellow-900/30 text-yellow-800 dark:text-yellow-200 py-1.5 px-4 text-xs md:text-sm font-medium w-full text-center shadow-md backdrop-blur-sm">
+                <WifiOff className="h-3 w-3 md:h-4 md:w-4" />
+                <span>Anda sedang offline. Jawaban akan disimpan otomatis saat online.</span>
+            </div>
+        )
+    } else if (hasPendingSaves) {
+        statusMessage = (
+            <div className="flex items-center justify-center gap-2 bg-blue-100 dark:bg-blue-900/30 text-blue-800 dark:text-blue-200 py-1.5 px-4 text-xs md:text-sm font-medium w-full text-center shadow-md backdrop-blur-sm">
+                <Loader2 className="h-3 w-3 md:h-4 md:w-4 animate-spin" />
+                <span>Menyimpan jawaban...</span>
+            </div>
+        )
+    } else if (hasErrors) {
+        statusMessage = (
+            <div className="flex items-center justify-center gap-2 bg-red-100 dark:bg-red-900/30 text-red-800 dark:text-red-200 py-1.5 px-4 text-xs md:text-sm font-medium w-full text-center shadow-md backdrop-blur-sm">
+                <AlertCircle className="h-3 w-3 md:h-4 md:w-4" />
+                <span>Gagal menyimpan. Mencoba ulang...</span>
+            </div>
+        )
+    } else if (showSaved) {
+        statusMessage = (
+            <div className="flex items-center justify-center gap-2 bg-green-100 dark:bg-green-900/30 text-green-800 dark:text-green-200 py-1.5 px-4 text-xs md:text-sm font-medium w-full text-center shadow-md backdrop-blur-sm animate-out fade-out slide-out-to-bottom duration-500 fill-mode-forwards delay-1500">
+                <CheckCircle2 className="h-3 w-3 md:h-4 md:w-4" />
+                <span>Jawaban tersimpan.</span>
+            </div>
+        )
+    }
+
+    return (
+        <div className="space-y-8 animate-in fade-in duration-500 relative pb-32">
+            {/* Fixed Status Bar */}
+            {statusMessage && (
+                <div className="fixed bottom-0 left-0 right-0 z-50 animate-in slide-in-from-bottom duration-300">
+                    {statusMessage}
+                </div>
+            )}
+
+            <InterruptionHandler isDirty={hasPendingSaves} />
+
+            <div className="space-y-4 md:space-y-4">
+                {items.map((item) => {
+                    // Resolve options based on scaleId
+                    const scaleDef = item.scaleId ? INSTRUMENT_CONFIG.scales[item.scaleId as keyof typeof INSTRUMENT_CONFIG.scales] : undefined
+                    const options = scaleDef ? [...scaleDef.options] : undefined
+                    const itemStatus = saveStatus[item.id]
+
+                    return (
+                        <div key={item.id} id={`item-${item.id}`}>
+                            <QuestionItem
+                                itemId={item.id}
+                                itemCode={item.itemCode}
+                                prompt={item.prompt}
+                                value={answers[item.id]}
+                                onChange={(val) => handleChange(item.id, val)}
+                                isError={errors[item.id]}
+                                options={options}
+                            />
+                            <div className="h-4 flex justify-end px-2 items-center">
+                                {itemStatus === 'saving' && (
+                                    <span className="text-xs text-muted-foreground flex items-center gap-1 animate-pulse">
+                                        <Loader2 className="h-3 w-3 animate-spin" /> Menyimpan...
+                                    </span>
+                                )}
+                                {itemStatus === 'error' && (
+                                    <span className="text-xs text-destructive font-medium flex items-center gap-1">
+                                        Gagal
+                                    </span>
+                                )}
+                            </div>
+                        </div>
+                    )
+                })}
+            </div>
+
+            {/* Bottom Navigation Bar */}
+            <div className="fixed bottom-0 left-0 right-0 p-4 border-t bg-background/95 supports-[backdrop-filter]:bg-background/60 supports-[backdrop-filter]:backdrop-blur-md z-40 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+                <div className="max-w-3xl mx-auto flex items-center justify-between gap-4">
+                    {/* Back Button */}
+                    {currentSectionOrder > 1 ? (
+                        <Button
+                            variant="outline"
+                            onClick={() => router.push(`/s/${surveySlug}/${currentSectionOrder - 1}`)}
+                            disabled={isNavigating}
+                            className="min-w-[100px]"
+                        >
+                            Kembali
+                        </Button>
+                    ) : (
+                        <div /> /* Spacer */
+                    )}
+
+                    {/* Next Button */}
+                    <Button
+                        size="lg"
+                        onClick={handleNext}
+                        disabled={isNavigating || hasPendingSaves || hasErrors || !isOnline}
+                        className="min-w-[140px]"
+                    >
+                        {isNavigating && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                        {!isOnline ? (
+                            <>
+                                <WifiOff className="mr-2 h-4 w-4" /> Menunggu...
+                            </>
+                        ) : hasPendingSaves && !isNavigating ? (
+                            <>
+                                <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Menyimpan...
+                            </>
+                        ) : (
+                            isLastSection ? 'Tinjau Jawaban' : 'Selanjutnya'
+                        )}
+                    </Button>
+                </div>
+            </div>
+        </div>
+    )
+}
+
+</file>
+
+<file path="src/components/survey/LikertScale.tsx">
+'use client'
+
+import * as React from 'react'
+import { cn } from '@/lib/utils'
+import * as RadioGroupPrimitive from '@radix-ui/react-radio-group'
+import { RadioGroup } from '@/components/ui/radio-group'
+
+interface Option {
+    value: number
+    label: string
+}
+
+interface LikertScaleProps {
+    value?: number
+    onChange: (value: number) => void
+    disabled?: boolean
+    className?: string
+    options?: readonly Option[] // Pass dynamic options
+    itemId: string // Unique ID for scoping
+    "aria-describedby"?: string
+}
+
+export function LikertScale({ value, onChange, disabled, className, options, itemId, "aria-describedby": ariaDescribedBy }: LikertScaleProps) {
+    if (process.env.NODE_ENV === 'development') {
+        // console.log(`[LikertScale] Rendering group for: ${itemId}`)
+    }
+    // Default fallback if no options provided (should generally be provided)
+    const displayOptions = options || [
+        { value: 1, label: 'Sangat Tidak Setuju' },
+        { value: 2, label: 'Tidak Setuju' },
+        { value: 3, label: 'Netral' },
+        { value: 4, label: 'Setuju' },
+        { value: 5, label: 'Sangat Setuju' },
+    ]
+
+    return (
+        <div className={cn('w-full', className)}>
+            <RadioGroup
+                value={value?.toString()}
+                name={itemId}
+                onValueChange={(val) => onChange(parseInt(val, 10))}
+                disabled={disabled}
+                className="flex flex-col md:flex-row justify-between gap-3 md:gap-3"
+                aria-describedby={ariaDescribedBy}
+            >
+                {displayOptions.map((option) => {
+                    const uniqueId = `${itemId}-opt-${option.value}`
+                    return (
+                        <RadioGroupPrimitive.Item
+                            key={option.value}
+                            value={option.value.toString()}
+                            id={uniqueId}
+                            aria-label={option.value.toString()}
+                            className={cn(
+                                "relative flex items-center justify-start md:justify-center p-3 md:p-3 rounded-lg border transition-all cursor-pointer min-h-[48px] md:min-h-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2", // min-h-[48px] for touch targets
+                                "flex-1", // Distribute width evenly
+                                "data-[state=checked]:border-primary data-[state=checked]:bg-primary/5 data-[state=checked]:ring-1 data-[state=checked]:ring-primary data-[state=checked]:shadow-sm",
+                                "data-[state=unchecked]:border-input data-[state=unchecked]:hover:bg-muted/50 data-[state=unchecked]:hover:border-primary/50",
+                                disabled && "cursor-not-allowed opacity-50"
+                            )}
+                        >
+                            <div className="flex items-center gap-3 md:flex-col md:gap-3 pointer-events-none w-full md:w-auto">
+                                <div
+                                    className={cn(
+                                        "flex h-8 w-8 shrink-0 items-center justify-center rounded-full border text-sm font-medium transition-colors",
+                                        value === option.value
+                                            ? "border-primary bg-primary text-primary-foreground"
+                                            : "border-muted-foreground/30 text-muted-foreground bg-background"
+                                    )}
+                                >
+                                    {option.value}
+                                </div>
+                                <span className={cn(
+                                    "font-normal text-sm md:text-xs text-muted-foreground md:text-center transition-colors line-clamp-2 md:w-full",
+                                    value === option.value && "text-foreground font-medium"
+                                )}>
+                                    {option.label}
+                                </span>
+                            </div>
+                        </RadioGroupPrimitive.Item>
+                    )
+                })}
+            </RadioGroup>
+        </div>
+    )
+}
+
+</file>
+
+<file path="src/components/survey/SurveyHeader.tsx">
+'use client'
+
+import { Progress } from "@/components/ui/progress"
+import { Badge } from "@/components/ui/badge"
+
+interface SurveyHeaderProps {
+    title: string
+    sectionTitle?: string
+    progress: number // 0-100
+    sectionIndex: number
+    totalSections: number
+}
+
+export function SurveyHeader({ title, sectionTitle, progress, sectionIndex, totalSections }: SurveyHeaderProps) {
+    return (
+        <div className="sticky top-0 z-50 bg-background/95 supports-[backdrop-filter]:bg-background/60 supports-[backdrop-filter]:backdrop-blur-md motion-reduce:backdrop-filter-none motion-reduce:bg-background border-b -mx-4 px-4 py-3 mb-6">
+            <div className="flex flex-col gap-3">
+                <div className="flex items-start justify-between gap-4">
+                    <h1 className="font-semibold text-lg tracking-tight line-clamp-2 flex-1 min-w-0">
+                        {title}
+                    </h1>
+                    <Badge variant="outline" className="shrink-0 mt-0.5">
+                        {sectionIndex} / {totalSections}
+                    </Badge>
+                </div>
+
+                {sectionTitle && (
+                    <div className="text-sm text-muted-foreground font-medium">
+                        {sectionTitle}
+                    </div>
+                )}
+
+                <Progress value={progress} className="h-1.5" />
+            </div>
+        </div>
+    )
+}
+
+</file>
+
+<file path="src/components/survey/ReviewPanel.tsx">
+'use client'
+
+import { Button } from '@/components/ui/button'
+import { Card, CardHeader, CardTitle } from '@/components/ui/card'
+import { CheckCircle2, AlertCircle, Loader2 } from 'lucide-react'
+import Link from 'next/link'
+import { useRouter } from 'next/navigation'
+import { useState } from 'react'
+import { submitResponse } from '@/app/actions/survey'
+import { toast } from 'sonner'
+
+interface SectionStatus {
+    id: string
+    title: string
+    order: number
+    totalItems: number
+    answeredCount: number
+    isComplete: boolean
+    firstMissingItemId: string | null
+}
+
+interface ReviewPanelProps {
+    surveySlug: string
+    sections: SectionStatus[]
+}
+
+export function ReviewPanel({ surveySlug, sections }: ReviewPanelProps) {
+    const router = useRouter()
+    const [isSubmitting, setIsSubmitting] = useState(false)
+
+    // Calculate overall status
+    const allComplete = sections.every(s => s.isComplete)
+
+    const handleJumpToMissing = () => {
+        // Find first incomplete section
+        const firstIncomplete = sections.find(s => !s.isComplete)
+        if (!firstIncomplete) return
+
+        // Jump to missing item
+        if (firstIncomplete.firstMissingItemId) {
+            router.push(`/s/${surveySlug}/${firstIncomplete.order}#item-${firstIncomplete.firstMissingItemId}`)
+        } else {
+            // Fallback if no specific item identified but section is incomplete
+            router.push(`/s/${surveySlug}/${firstIncomplete.order}`)
+        }
+    }
+
+    const handleSubmit = async () => {
+        if (!allComplete) {
+            toast.error("Mohon jawab semua pertanyaan sebelum mengirim.")
+            handleJumpToMissing() // Auto-jump for better UX
+            return
+        }
+
+        setIsSubmitting(true)
+        try {
+            const res = await submitResponse()
+            if (res && 'error' in res) {
+                // Check for session expiry
+                if ('errorCode' in res && res.errorCode === 'SESSION_EXPIRED') {
+                    router.push('/s/expired')
+                    return
+                }
+
+                toast.error(res.error)
+                setIsSubmitting(false)
+            } else {
+                toast.success("Survei berhasil dikirim!")
+                router.push(`/s/${surveySlug}/done`)
+            }
+        } catch (error) {
+            console.error("Submission error:", error)
+            toast.error("Gagal mengirim. Mohon periksa koneksi internet Anda.")
+            setIsSubmitting(false)
+        }
+    }
+    return (
+        <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500 relative pb-32">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="space-y-1">
+                    <h2 className="text-2xl font-bold">Tinjau Jawaban Anda</h2>
+                    <p className="text-muted-foreground">
+                        Mohon periksa bahwa Anda telah menyelesaikan semua bagian di bawah ini.
+                    </p>
+                </div>
+
+                {!allComplete && (
+                    <Button
+                        onClick={handleJumpToMissing}
+                        variant="destructive"
+                        size="sm"
+                        className="w-full md:w-auto shadow-md animate-pulse"
+                    >
+                        Ke Pertanyaan Pertama yang Belum Dijawab
+                    </Button>
+                )}
+            </div>
+
+            <div className="grid gap-4">
+                {sections.map((section) => {
+                    // Determine link href
+                    const href = (section.isComplete || !section.firstMissingItemId)
+                        ? `/s/${surveySlug}/${section.order}`
+                        : `/s/${surveySlug}/${section.order}#item-${section.firstMissingItemId}`
+
+                    return (
+                        <Card key={section.id} className={section.isComplete ? "border-muted" : "border-destructive/50"}>
+                            <CardHeader className="flex flex-row items-center justify-between p-4 md:p-6">
+                                <div className="space-y-1">
+                                    <CardTitle className="text-base md:text-lg">{section.title}</CardTitle>
+                                    <p className="text-sm text-muted-foreground">
+                                        {section.answeredCount} dari {section.totalItems} pertanyaan telah dijawab
+                                    </p>
+                                </div>
+                                <div className="flex items-center gap-4">
+                                    {section.isComplete ? (
+                                        <CheckCircle2 className="text-green-500 h-6 w-6" />
+                                    ) : (
+                                        <AlertCircle className="text-destructive h-6 w-6" />
+                                    )}
+                                    <Button variant={section.isComplete ? "outline" : "default"} asChild size="sm">
+                                        <Link href={href}>
+                                            {section.isComplete ? 'Ubah' : 'Lengkapi'}
+                                        </Link>
+                                    </Button>
+                                </div>
+                            </CardHeader>
+                        </Card>
+                    )
+                })}
+            </div>
+
+            {/* Bottom Navigation Bar */}
+            <div className="fixed bottom-0 left-0 right-0 p-4 border-t bg-background/95 supports-[backdrop-filter]:bg-background/60 supports-[backdrop-filter]:backdrop-blur-md z-40 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+                <div className="max-w-3xl mx-auto flex items-center justify-between gap-4">
+                    <Button
+                        variant="outline"
+                        onClick={() => router.back()}
+                        className="min-w-[100px]"
+                    >
+                        Kembali
+                    </Button>
+
+                    <Button
+                        className="min-w-[140px]"
+                        size="lg"
+                        disabled={!allComplete || isSubmitting}
+                        onClick={handleSubmit}
+                    >
+                        {isSubmitting ? (
+                            <>
+                                <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Mengirim...
+                            </>
+                        ) : 'Kirim Survei'}
+                    </Button>
+                </div>
+            </div>
+        </div>
+    )
+}
+
+</file>
+</context_dump>

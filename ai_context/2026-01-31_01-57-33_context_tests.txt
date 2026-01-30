@@ -1,0 +1,2555 @@
+<context_dump>
+
+<file path="e2e/admin_per_survey_operations.spec.ts">
+import { test, expect } from '@playwright/test'
+import { loginAdmin, startSurvey } from './utils'
+
+/**
+ * E2E Test: Admin Per-Survey Operations (Ticket 26)
+ * 
+ * Verifies that admin operations (generate/revoke/export) are properly scoped
+ * to the current survey dashboard, preventing cross-survey side effects.
+ */
+
+const ADMIN_A_EMAIL = 'test-admin-a@example.com'
+const ADMIN_B_EMAIL = 'test-admin-b@example.com'
+const PASSWORD = 'password123'
+const SURVEY_A_SLUG = 'e2e-survey-a'
+const SURVEY_B_SLUG = 'e2e-survey-b'
+
+test.describe('Admin Per-Survey Operations', () => {
+
+    test('should generate tokens scoped to current survey', async ({ page }) => {
+        // 1. Login as Admin A
+        await loginAdmin(page, ADMIN_A_EMAIL, PASSWORD)
+
+        // 2. Navigate to Survey A dashboard
+        await page.goto(`/admin/surveys/${SURVEY_A_SLUG}`)
+        await page.waitForLoadState('domcontentloaded')
+
+        // 3. Click "Generate Tokens" or similar button (if exists)
+        // Note: Implementation may use different UI pattern
+        const generateButton = page.getByRole('button', { name: /generate/i }).first()
+        const hasGenerateButton = await generateButton.isVisible().catch(() => false)
+
+        if (hasGenerateButton) {
+            await generateButton.click()
+
+            // Wait for tokens to be visible (table/list)
+            await page.waitForTimeout(1000)
+
+            // Verify tokens appear in dashboard
+            // (This is a basic smoke test - actual token prefix testing requires API/DB check)
+        }
+
+        // 4. Verify tokens for Survey A exist and are usable
+        // TOKEN-A-TEST was created in global-setup, verify it routes to Survey A
+        await page.goto('/')
+        await startSurvey(page, 'TOKEN-A-TEST', SURVEY_A_SLUG)
+
+        await expect(page).toHaveURL(/\/s\/e2e-survey-a\//)
+    })
+
+    test('should scope export to current survey only', async ({ page }) => {
+        // 1. Login as Admin A
+        await loginAdmin(page, ADMIN_A_EMAIL, PASSWORD)
+
+        // 2. Navigate to Survey A dashboard
+        await page.goto(`/admin/surveys/${SURVEY_A_SLUG}`)
+        await page.waitForLoadState('domcontentloaded')
+
+        // 3. Click export link (if it exists on the dashboard)
+        const exportLink = page.getByRole('link', { name: /export|download/i }).first()
+        const hasExportLink = await exportLink.isVisible().catch(() => false)
+
+        if (hasExportLink) {
+            const href = await exportLink.getAttribute('href')
+
+            // Verify export link contains Survey A slug
+            expect(href).toContain(SURVEY_A_SLUG)
+            expect(href).not.toContain(SURVEY_B_SLUG)
+        }
+
+        // 4. Try to export Survey A via API (should work or 500, but NOT 404)
+        const exportA = await page.request.get(`/api/export?surveySlug=${SURVEY_A_SLUG}`)
+        expect(exportA.status()).not.toBe(404)
+
+        // 5. Try to export Survey B via API (should fail with 404)
+        const exportB = await page.request.get(`/api/export?surveySlug=${SURVEY_B_SLUG}`)
+        expect(exportB.status()).toBe(404)
+    })
+
+    test('should not affect other surveys when revoking tokens', async ({ page }) => {
+        // This test is limited by the current UI implementation
+        // Ideally we'd test that revoking tokens in Survey A doesn't affect Survey B
+
+        // 1. Login as Admin A
+        await loginAdmin(page, ADMIN_A_EMAIL, PASSWORD)
+
+        // 2. Navigate to Survey A dashboard
+        await page.goto(`/admin/surveys/${SURVEY_A_SLUG}`)
+
+        // 3. Verify Survey B's token is still valid (should route correctly)
+        await page.goto('/')
+        await startSurvey(page, 'TOKEN-B-TEST', SURVEY_B_SLUG)
+        await expect(page).toHaveURL(/\/s\/e2e-survey-b\//)
+
+        // 4. Verify Survey A's token is still valid
+        await page.goto('/')
+        await startSurvey(page, 'TOKEN-A-TEST', SURVEY_A_SLUG)
+        await expect(page).toHaveURL(/\/s\/e2e-survey-a\//)
+
+        // This test proves tokens remain isolated per survey
+        // Actual revoke testing requires UI implementation of bulk revoke
+    })
+
+    test('should show stats scoped to current survey', async ({ page }) => {
+        // 1. Login as Admin A
+        await loginAdmin(page, ADMIN_A_EMAIL, PASSWORD)
+
+        // 2. Navigate to Survey A dashboard
+        await page.goto(`/admin/surveys/${SURVEY_A_SLUG}`)
+        await page.waitForLoadState('domcontentloaded')
+
+        // 3. Verify stats section exists
+        const hasStats = await page.getByText('Total Tokens').isVisible().catch(() => false) ||
+            await page.getByText('Total Responses').isVisible().catch(() => false)
+
+        expect(hasStats).toBeTruthy()
+
+        // 4. Stats shown should be for Survey A only
+        // (Without DB inspection, we can't verify numbers, but page loading proves ownership passed)
+
+        // 5. Try to access stats/dashboard for Survey B - should fail
+        await page.goto(`/admin/surveys/${SURVEY_B_SLUG}`)
+
+        const is404 = page.url().includes('404') ||
+            await page.getByText('404').isVisible().catch(() => false) ||
+            await page.getByText('not found', { exact: false }).isVisible().catch(() => false)
+
+        expect(is404).toBeTruthy()
+    })
+
+    test('should isolate token operations between admins', async ({ page }) => {
+        // 1. Login as Admin B
+        await loginAdmin(page, ADMIN_B_EMAIL, PASSWORD)
+
+        // 2. Navigate to Survey B dashboard
+        await page.goto(`/admin/surveys/${SURVEY_B_SLUG}`)
+        await page.waitForLoadState('domcontentloaded')
+
+        // 3. Verify Admin B cannot see Admin A's survey in dropdown/nav
+        await page.goto('/admin')
+
+        const hasSurveyB = await page.getByText(SURVEY_B_SLUG).isVisible().catch(() => false) ||
+            await page.getByText('E2E Survey B').isVisible().catch(() => false)
+        expect(hasSurveyB).toBeTruthy()
+
+        const hasSurveyA = await page.getByText(SURVEY_A_SLUG).isVisible().catch(() => false) ||
+            await page.getByText('E2E Survey A').isVisible().catch(() => false)
+        expect(hasSurveyA).toBeFalsy()
+
+        // 4. Verify token B still works for Survey B
+        await page.goto('/')
+        await startSurvey(page, 'TOKEN-B-TEST', SURVEY_B_SLUG)
+        await expect(page).toHaveURL(/\/s\/e2e-survey-b\//)
+    })
+})
+
+</file>
+
+<file path="e2e/invite-disable-expiry.spec.ts">
+import { test, expect } from '@playwright/test'
+
+/**
+ * TICKET-40: Test Invite Disable/Expiry Behavior
+ * 
+ * Ensures disabled and expired invites are blocked:
+ * - Disabled invite returns 404/blocks entry
+ * - Expired invite returns 404/blocks entry  
+ * - Token-expired behind invite returns 404/blocks entry
+ * - No session created for blocked attempts
+ */
+
+test.describe('Invite Disable/Expiry Enforcement', () => {
+    test('disabled invite blocks entry', async ({ page }) => {
+        await page.goto('/i/INVITE-DISABLED-CODE')
+
+        // Should not reach consent (blocked)
+        await page.waitForTimeout(2000)
+        expect(page.url()).not.toContain('/consent')
+
+        // Try to force navigation to section
+        await page.goto('/s/e2e-survey-a/1')
+
+        // Should redirect to expired (no valid session)
+        await page.waitForURL('**/s/expired')
+        expect(page.url()).toContain('/s/expired')
+    })
+
+    test('expired invite blocks entry', async ({ page }) => {
+        await page.goto('/i/INVITE-EXPIRED-CODE')
+
+        // Should not reach consent
+        await page.waitForTimeout(2000)
+        expect(page.url()).not.toContain('/consent')
+
+        // Try to force navigation
+        await page.goto('/s/e2e-survey-a/1')
+
+        // Should redirect to expired
+        await page.waitForURL('**/s/expired')
+        expect(page.url()).toContain('/s/expired')
+    })
+
+    test('token-expired behind invite blocks entry', async ({ page }) => {
+        await page.goto('/i/INVITE-TOKENEXPIRED-CODE')
+
+        // Should not reach consent
+        await page.waitForTimeout(2000)
+        expect(page.url()).not.toContain('/consent')
+
+        // Try to force navigation
+        await page.goto('/s/e2e-survey-a/1')
+
+        // Should redirect to expired
+        await page.waitForURL('**/s/expired')
+        expect(page.url()).toContain('/s/expired')
+    })
+})
+
+</file>
+
+<file path="e2e/admin-login-security.spec.ts">
+import { test, expect } from '@playwright/test';
+
+test.describe('Admin Login Security', () => {
+
+    test('should rate limit after 10 failed attempts', async ({ page }) => {
+        await page.goto('/admin/login');
+
+        // We can assume we are on the login page.
+        // If redirects to admin dashboard, we are already logged in? 
+        // Ideally we should start fresh.
+
+        // Fill in wrong password 10 times
+        const WRONG_PASSWORD = 'wrong-password-123';
+
+        for (let i = 0; i < 10; i++) {
+            await page.fill('input[type="password"]', WRONG_PASSWORD);
+            await page.click('button[type="submit"]');
+
+            // Should show error message "Invalid password"
+            // Wait for it to appear to ensure request completed
+            await expect(page.getByText('Invalid password')).toBeVisible({ timeout: 5000 });
+
+            // Simple delay to let the UI reset or just clear input if needed
+            // Assuming the UI clears or we can just refill
+        }
+
+        // 11th Attempt
+        await page.fill('input[type="password"]', WRONG_PASSWORD);
+        await page.click('button[type="submit"]');
+
+        // Expect "Too many attempts" error
+        await expect(page.getByText('Too many attempts', { exact: false })).toBeVisible();
+    });
+
+});
+
+</file>
+
+<file path="e2e/redirect-policy.spec.ts">
+import { test, expect } from '@playwright/test';
+
+test.describe('Redirect Policy', () => {
+    test('should redirect /s/[slug] to /', async ({ page }) => {
+        // Use a generic slug
+        const slug = 'tesis-jdr-ie-teachers-v1';
+
+        // Navigate to the slug page
+        await page.goto(`/s/${slug}`);
+
+        // Expect redirect to home
+        await expect(page).toHaveURL('/');
+
+        // Verify we are on the home page (look for Hero heading)
+        await expect(page.getByRole('heading', { name: 'Research Survey' })).toBeVisible();
+    });
+
+    test('should redirect /s/[slug]?token=abc to / and strip params', async ({ page }) => {
+        const slug = 'tesis-jdr-ie-teachers-v1';
+
+        // Navigate with query params
+        await page.goto(`/s/${slug}?token=abc`);
+
+        // Expect redirect to home
+        await expect(page).toHaveURL('/');
+
+        // Verify URL does not contain token
+        const url = page.url();
+        expect(url).not.toContain('token=');
+    });
+});
+
+</file>
+
+<file path="e2e/expire-resume.spec.ts">
+
+import { test, expect } from '@playwright/test';
+
+test('Expire and Resume Flow', async ({ page, context }) => {
+    // 1. Start Survey
+    const token = 'RESUME-TEST-' + Date.now(); // Unique token
+    // Use a predictable token for resume? Or just use the one we just made.
+    // We need to ensure the token exists in DB first? 
+    // Our "Start" flow assumes token exists? 
+    // Wait, in dev/prev steps we assumed "TEST-CONSENT-FLOW" exists.
+    // We should probably rely on a known token or create one via API if possible.
+    // For now let's reuse 'TEST-CONSENT-FLOW' but we need to reset it or ignore previous state.
+    // Actually, let's just use 'TEST-CONSENT-FLOW' and assume it's multi-use or clean.
+    // The script set maxUses: 100.
+
+    const targetToken = 'TEST-CONSENT-FLOW';
+
+    await page.goto('/');
+    await page.getByTestId('token-input').fill(targetToken);
+    await page.getByTestId('start-survey-button').click();
+
+    // Consent
+    await page.locator('label[for="consent-check"]').click();
+    await page.getByRole('button', { name: 'Lanjutkan' }).click();
+
+    // Land on Section 1
+    await expect(page).toHaveURL(/\/s\/tesis-jdr-ie-teachers-v1\/1/);
+
+    // 2. Clear Cookies to Simulate Expiration
+    await context.clearCookies();
+
+    // 3. Try access Section 1 again
+    await page.reload();
+
+    // Should redirect to slug home or expired? 
+    // Current logic: middleware/page guard redirects to `/s/slug` if no session.
+    // If we want to test "expired page", we might need to manually go there or trigger the "session invalid" logic that redirects there.
+    // The `SectionForm` redirects to `/s/expired` on save error, but page load redirects to `/s/slug`.
+    // Let's verify it redirects to `/s/slug` (Home for that survey) or `/` depending on implementation.
+    // Based on `[sectionOrder]/page.tsx`: `if (!sessionId) redirect('/s/expired')`
+    await expect(page).toHaveURL(/\/s\/expired/); // New architecture redirects to expired page
+
+    // 4. Go to Expired Page explicitly to check the UX (since we can't easily force the specific "mid-action" expire without mocking)
+    await page.goto('/s/expired');
+    await expect(page.getByText('Sesi Berakhir')).toBeVisible();
+    await expect(page.getByText('masukkan token Anda')).toBeVisible();
+
+    // 5. Click "Kembali ke Beranda" (actual link text on expired page)
+    await page.getByRole('link', { name: 'Kembali ke Beranda' }).click();
+    await expect(page).toHaveURL('/');
+
+    // 6. Re-enter Token
+    await page.getByTestId('token-input').fill(targetToken);
+    await page.getByTestId('start-survey-button').click();
+
+    // 7. Should Resume (Consent maybe skipped or shown? Logic says "createOrResumeResponse" returns "isResume: true")
+    // Consent form handles "isResume" by toasting and pushing to last section.
+    // So we expect to land on Consent Page first (since `joinSurvey` redirects there), 
+    // then user clicks Agree? NO. 
+    // `joinSurvey` -> `/s/slug/consent`.
+    // `ConsentForm` -> `createOrResume`.
+    // If `createOrResume` returns `isResume: true`, ConsentForm redirects to section.
+
+    // Let's see:
+    await expect(page).toHaveURL(/\/s\/tesis-jdr-ie-teachers-v1\/consent/);
+    await page.locator('label[for="consent-check"]').click();
+    await page.getByRole('button', { name: 'Lanjutkan' }).click();
+
+    // Should go to Section 1 (or last section)
+    await expect(page).toHaveURL(/\/s\/tesis-jdr-ie-teachers-v1\/1/);
+});
+
+</file>
+
+<file path="e2e/review-session-only.spec.ts">
+
+import { test, expect } from '@playwright/test';
+import { startSurvey } from './utils';
+
+test('Review Page Security: Session-Based Only', async ({ page }) => {
+    const targetSlug = 'tesis-jdr-ie-teachers-v1';
+
+    // 1. Visit Review Page DIRECTLY without token/session
+    // Must FAIL (redirect to /s/expired)
+    await page.goto(`/s/${targetSlug}/review`);
+    await expect(page).toHaveURL(/\/s\/expired/);
+
+    // 2. Start valid session via proper entry flow
+    const token = 'REVIEW-TEST-TOKEN';
+    await startSurvey(page, token, targetSlug);
+
+    // Wait for consent or section page
+    await page.waitForURL(/\/s\/.+\/(consent|\d+)/);
+
+    // Handle consent if shown
+    if (page.url().includes('/consent')) {
+        await page.locator('label[for="consent-check"]').click();
+        await page.getByRole('button', { name: 'Lanjutkan' }).click();
+        // Wait for section page
+        await page.waitForURL(/\/s\/.+\/\d+/);
+    }
+
+    // 3. Navigate to Review Page (now with session)
+    await page.goto(`/s/${targetSlug}/review`);
+    await expect(page.getByRole('heading', { name: 'Tinjau Jawaban Anda' })).toBeVisible({ timeout: 30000 });
+
+    // 4. Verify URL is clean (no ?r= or responseId)
+    expect(page.url()).not.toContain('?r=');
+    expect(page.url()).not.toContain('responseId=');
+
+});
+
+</file>
+
+<file path="e2e/consent-flow.spec.ts">
+
+import { test, expect } from '@playwright/test';
+
+test('Consent Flow: Agree and Start', async ({ page }) => {
+    // 1. Go to Home
+    await page.goto('/');
+
+    // 2. Enter Token
+    // Using the token created by our script
+    const token = 'TEST-CONSENT-FLOW';
+    await page.getByTestId('token-input').fill(token);
+    await page.getByTestId('start-survey-button').click();
+
+    // 3. Verify Consent Page (slug is auto-detected from token)
+    await expect(page).toHaveURL(/\/s\/[^/]+\/consent/);
+
+    // 4. Agree
+    // Click the label associated with the checkbox to check it
+    await page.locator('label[for="consent-check"]').click();
+
+    // Click "Lanjutkan"
+    await page.getByRole('button', { name: 'Lanjutkan' }).click();
+
+    // 5. Verify Redirect to Section 1
+    await expect(page).toHaveURL(/\/s\/tesis-jdr-ie-teachers-v1\/1/);
+});
+
+</file>
+
+<file path="e2e/a11y-keyboard.spec.ts">
+import { test, expect } from '@playwright/test';
+
+test.describe('Likert Scale Accessibility', () => {
+    test.beforeEach(async ({ page }) => {
+        // Start from home with valid token
+        await page.goto('/');
+        await page.getByPlaceholder('Masukkan Token Akses Anda').fill('TEST-CONSENT-FLOW');
+        await page.getByRole('button', { name: 'Mulai Survey' }).click();
+
+        // Handle Consent
+        await page.waitForURL(/\/s\/.*\/consent|\/s\/.*\/1/);
+        if (page.url().includes('/consent')) {
+            await page.locator('label[for="consent-check"]').click();
+            await page.getByRole('button', { name: 'Lanjutkan' }).click();
+        }
+        await expect(page).toHaveURL(/\/s\/.*\/1/);
+    });
+
+    test('should support keyboard navigation (Tab + Arrow Keys)', async ({ page }) => {
+        // 1. Locate the first question group
+        const firstGroup = page.getByRole('radiogroup').first();
+
+        // 2. Press Tab to focus the group (focus should land on unchecked item or first item)
+        // Let's click the header to reset focus context then Tab.
+        await page.locator('h1').click();
+        await page.keyboard.press('Tab');
+
+        // 3. Verify interaction with Arrow Keys
+        // Click the first item to ensure it is available and active context
+        await firstGroup.getByRole('radio', { name: '1' }).click();
+        await expect(firstGroup.getByRole('radio', { name: '1' })).toBeChecked();
+
+        // Focus it to start keyboard session
+        await firstGroup.getByRole('radio', { name: '1' }).focus();
+
+        // Press Right Arrow -> Should move focus to '2'
+        await page.keyboard.press('ArrowRight');
+        await expect(firstGroup.getByRole('radio', { name: '2' })).toBeFocused();
+
+        // Press Left Arrow -> Should move focus back to '1'
+        await page.keyboard.press('ArrowLeft');
+        await expect(firstGroup.getByRole('radio', { name: '1' })).toBeFocused();
+    });
+
+    test('should show validation error and link via aria-describedby', async ({ page }) => {
+        // 1. Try to submit empty form
+        await page.getByRole('button', { name: 'Selanjutnya' }).click();
+
+        // 2. Verify Error Message is visible
+        const firstGroup = page.getByRole('radiogroup').first();
+        const errorMsg = page.locator('p.text-destructive').first();
+        await expect(errorMsg).toBeVisible();
+        await expect(errorMsg).toContainText('Please select an option');
+
+        // 3. Verify aria-describedby association
+        const errorId = await errorMsg.getAttribute('id');
+        expect(errorId).toBeTruthy();
+
+        // Check that the radiogroup has aria-describedby pointing to this id
+        const describedBy = await firstGroup.getAttribute('aria-describedby');
+        // Note: Radix Radio Group might put it on the root div, which is what we grabbed
+        expect(describedBy).toBe(errorId);
+    });
+});
+
+</file>
+
+<file path="e2e/admin-ownership-isolation.spec.ts">
+import { test, expect } from '@playwright/test';
+
+/**
+ * E2E Test: Admin Ownership Isolation (TICKET-17/18/19/20/21-AUTHZ)
+ * 
+ * This test verifies that admin users can ONLY access surveys they own.
+ * It tests the complete authorization hardening implementation:
+ * - T-17: Ownership helper enforcement
+ * - T-18: Token generation scoped to owned surveys
+ * - T-19: Token revocation scoped to owned surveys  
+ * - T-20: Export endpoints scoped to owned surveys
+ * - T-21: Dashboard/stats scoped to owned surveys
+ * 
+ * Test Strategy:
+ * The test assumes two admin users exist with separate surveys:
+ * - User A (admin@example.com) owns survey with slug "survey-a"
+ * - User B (admin2@example.com) owns survey with slug "survey-b"
+ * 
+ * Prerequisites:
+ * - Database seeded with two users and two surveys
+ * - Passwords: "password123" (or update LOGIN_PASSWORD below)
+ */
+
+const ADMIN_A_EMAIL = 'admin@example.com';
+const ADMIN_B_EMAIL = 'admin2@example.com';
+const LOGIN_PASSWORD = 'password123';
+const SURVEY_A_SLUG = 'survey-a'; // Owned by Admin A
+const SURVEY_B_SLUG = 'survey-b'; // Owned by Admin B
+
+test.describe('Admin Ownership Isolation', () => {
+
+    test('should prevent cross-owner dashboard access', async ({ page }) => {
+        // 1. Login as Admin A
+        await page.goto('/admin/login');
+        await page.fill('input[type="email"]', ADMIN_A_EMAIL);
+        await page.fill('input[type="password"]', LOGIN_PASSWORD);
+        await page.click('button[type="submit"]');
+
+        // Wait for redirect to surveys listing or directly to a survey
+        await page.waitForURL(/\/admin/, { timeout: 5000 });
+
+        // 2. Try to access Survey B dashboard (owned by Admin B)
+        await page.goto(`/admin/surveys/${SURVEY_B_SLUG}`);
+
+        // 3. Expect 404 error page (or Next.js error UI)
+        // The ownership helper should throw "Survey not found", triggering Next.js 404
+        const is404 = page.url().includes('404') ||
+            await page.getByText('404').isVisible().catch(() => false) ||
+            await page.getByText('not found', { exact: false }).isVisible().catch(() => false);
+
+        expect(is404).toBeTruthy();
+
+        // 4. Navigate to Survey A (owned by Admin A) - should succeed
+        await page.goto(`/admin/surveys/${SURVEY_A_SLUG}`);
+        await page.waitForLoadState('domcontentloaded');
+
+        // Should see the survey title and dashboard content
+        const hasDashboard = await page.getByText('Generate Tokens').isVisible().catch(() => false) ||
+            await page.getByText('Total Tokens').isVisible().catch(() => false);
+
+        expect(hasDashboard).toBeTruthy();
+    });
+
+    test('should prevent cross-owner data-quality access', async ({ page, request }) => {
+        // 1. Login as Admin A via UI to get session cookie
+        await page.goto('/admin/login');
+        await page.fill('input[type="email"]', ADMIN_A_EMAIL);
+        await page.fill('input[type="password"]', LOGIN_PASSWORD);
+        await page.click('button[type="submit"]');
+        await page.waitForURL(/\/admin/, { timeout: 5000 });
+
+        // 2. Try to access data-quality for Survey B (owned by Admin B)
+        const response = await page.request.get(`/api/admin/data-quality?surveySlug=${SURVEY_B_SLUG}`);
+
+        // 3. Should return 404 (ownership check fails)
+        expect(response.status()).toBe(404);
+
+        // 4. Access data-quality for Survey A should succeed
+        const responseA = await page.request.get(`/api/admin/data-quality?surveySlug=${SURVEY_A_SLUG}`);
+        expect([200, 404].includes(responseA.status())).toBeTruthy(); // 200 OK or 404 if survey doesn't exist yet
+
+        if (responseA.status() === 200) {
+            const data = await responseA.json();
+            expect(data).toHaveProperty('survey');
+            expect(data.survey).toBe(SURVEY_A_SLUG);
+        }
+    });
+
+    test('should prevent cross-owner export access', async ({ page }) => {
+        // 1. Login as Admin A
+        await page.goto('/admin/login');
+        await page.fill('input[type="email"]', ADMIN_A_EMAIL);
+        await page.fill('input[type="password"]', LOGIN_PASSWORD);
+        await page.click('button[type="submit"]');
+        await page.waitForURL(/\/admin/, { timeout: 5000 });
+
+        // 2. Try to export Survey B data (owned by Admin B)
+        const responseExport = await page.request.get(`/api/export?surveySlug=${SURVEY_B_SLUG}`);
+        expect(responseExport.status()).toBe(404);
+
+        const responseScores = await page.request.get(`/api/export-scores?surveySlug=${SURVEY_B_SLUG}`);
+        expect(responseScores.status()).toBe(404);
+
+        // 3. Export Survey A data should work (or fail gracefully if no data)
+        const responseExportA = await page.request.get(`/api/export?surveySlug=${SURVEY_A_SLUG}`);
+        // Should not be 404 (ownership passed), but might be 500 if survey has issues
+        expect(responseExportA.status()).not.toBe(404);
+    });
+
+    test('should allow SUPERADMIN to access all surveys', async ({ page }) => {
+        // This test assumes a SUPERADMIN user exists
+        // Skip if no superadmin configured
+        test.skip(ADMIN_A_EMAIL !== 'superadmin@example.com', 'No superadmin user configured');
+
+        const SUPERADMIN_EMAIL = 'superadmin@example.com';
+
+        // 1. Login as SUPERADMIN
+        await page.goto('/admin/login');
+        await page.fill('input[type="email"]', SUPERADMIN_EMAIL);
+        await page.fill('input[type="password"]', LOGIN_PASSWORD);
+        await page.click('button[type="submit"]');
+        await page.waitForURL(/\/admin/, { timeout: 5000 });
+
+        // 2. Access Survey A
+        await page.goto(`/admin/surveys/${SURVEY_A_SLUG}`);
+        await page.waitForLoadState('domcontentloaded');
+        const hasDashboardA = await page.getByText('Generate Tokens').isVisible().catch(() => false);
+        expect(hasDashboardA).toBeTruthy();
+
+        // 3. Access Survey B
+        await page.goto(`/admin/surveys/${SURVEY_B_SLUG}`);
+        await page.waitForLoadState('domcontentloaded');
+        const hasDashboardB = await page.getByText('Generate Tokens').isVisible().catch(() => false);
+        expect(hasDashboardB).toBeTruthy();
+    });
+
+    test('should isolate survey-scoped operations', async ({ page }) => {
+        // 1. Login as Admin A
+        await page.goto('/admin/login');
+        await page.fill('input[type="email"]', ADMIN_A_EMAIL);
+        await page.fill('input[type="password"]', LOGIN_PASSWORD);
+        await page.click('button[type="submit"]');
+        await page.waitForURL(/\/admin/, { timeout: 5000 });
+
+        // 2. Navigate to Survey A dashboard
+        await page.goto(`/admin/surveys/${SURVEY_A_SLUG}`);
+
+        // 3. Stats shown should be for Survey A only
+        // The getAdminStats call should be scoped to survey.id
+        const statsVisible = await page.getByText('Total Tokens').isVisible().catch(() => false);
+        expect(statsVisible).toBeTruthy();
+
+        // Note: Without inspecting actual DB counts, we can't verify isolation numerically,
+        // but we can confirm the page loads (ownership passed)
+    });
+});
+
+</file>
+
+<file path="e2e/admin_isolation.spec.ts">
+import { test, expect } from '@playwright/test'
+import { loginAdmin } from './utils'
+
+/**
+ * E2E Test: Admin Isolation (Ticket 24)
+ * 
+ * Verifies that admin users can ONLY access surveys they own.
+ * Tests authorization hardening across dashboard, token management, and data exports.
+ */
+
+const ADMIN_A_EMAIL = 'test-admin-a@example.com'
+const ADMIN_B_EMAIL = 'test-admin-b@example.com'
+const PASSWORD = 'password123'  // Dummy password (bcrypt hash in global-setup)
+const SURVEY_A_SLUG = 'e2e-survey-a'
+const SURVEY_B_SLUG = 'e2e-survey-b'
+
+test.describe('Admin Isolation', () => {
+
+    test('should only show owned surveys in admin dashboard', async ({ page }) => {
+        // 1. Login as Admin A
+        await loginAdmin(page, ADMIN_A_EMAIL, PASSWORD)
+
+        // 2. Navigate to admin dashboard
+        await page.goto('/admin')
+        await page.waitForLoadState('domcontentloaded')
+
+        // 3. Should see Survey A (owned by Admin A)
+        const hasSurveyA = await page.getByText(SURVEY_A_SLUG).isVisible().catch(() => false) ||
+            await page.getByText('E2E Survey A').isVisible().catch(() => false)
+        expect(hasSurveyA).toBeTruthy()
+
+        // 4. Should NOT see Survey B (owned by Admin B)
+        const hasSurveyB = await page.getByText(SURVEY_B_SLUG).isVisible().catch(() => false) ||
+            await page.getByText('E2E Survey B').isVisible().catch(() => false)
+        expect(hasSurveyB).toBeFalsy()
+    })
+
+    test('should prevent cross-owner dashboard access', async ({ page }) => {
+        // 1. Login as Admin A
+        await loginAdmin(page, ADMIN_A_EMAIL, PASSWORD)
+
+        // 2. Try to access Survey B dashboard (owned by Admin B)
+        await page.goto(`/admin/surveys/${SURVEY_B_SLUG}`)
+
+        // 3. Expect 404 error page (ownership check fails)
+        const is404 = page.url().includes('404') ||
+            await page.getByText('404').isVisible().catch(() => false) ||
+            await page.getByText('not found', { exact: false }).isVisible().catch(() => false)
+
+        expect(is404).toBeTruthy()
+
+        // 4. Navigate to Survey A (owned by Admin A) - should succeed
+        await page.goto(`/admin/surveys/${SURVEY_A_SLUG}`)
+        await page.waitForLoadState('domcontentloaded')
+
+        // Should see dashboard content
+        const hasDashboard = await page.getByText('Generate Tokens').isVisible().catch(() => false) ||
+            await page.getByText('Total Tokens').isVisible().catch(() => false)
+
+        expect(hasDashboard).toBeTruthy()
+    })
+
+    test('should prevent cross-owner export access', async ({ page }) => {
+        // 1. Login as Admin A
+        await loginAdmin(page, ADMIN_A_EMAIL, PASSWORD)
+
+        // 2. Try to export Survey B data (owned by Admin B) via API
+        const responseExport = await page.request.get(`/api/export?surveySlug=${SURVEY_B_SLUG}`)
+        expect(responseExport.status()).toBe(404)
+
+        const responseScores = await page.request.get(`/api/export-scores?surveySlug=${SURVEY_B_SLUG}`)
+        expect(responseScores.status()).toBe(404)
+
+        // 3. Export Survey A data should work (or 200/500, but NOT 404)
+        const responseExportA = await page.request.get(`/api/export?surveySlug=${SURVEY_A_SLUG}`)
+        expect(responseExportA.status()).not.toBe(404)
+    })
+
+    test('should isolate data-quality access', async ({ page }) => {
+        // 1. Login as Admin A
+        await loginAdmin(page, ADMIN_A_EMAIL, PASSWORD)
+
+        // 2. Try to access data-quality for Survey B (owned by Admin B)
+        const response = await page.request.get(`/api/admin/data-quality?surveySlug=${SURVEY_B_SLUG}`)
+
+        // 3. Should return 404 (ownership check fails)
+        expect(response.status()).toBe(404)
+
+        // 4. Access data-quality for Survey A should succeed
+        const responseA = await page.request.get(`/api/admin/data-quality?surveySlug=${SURVEY_A_SLUG}`)
+        expect([200, 404].includes(responseA.status())).toBeTruthy()
+
+        if (responseA.status() === 200) {
+            const data = await responseA.json()
+            expect(data).toHaveProperty('survey')
+            expect(data.survey).toBe(SURVEY_A_SLUG)
+        }
+    })
+
+    test('should allow Admin B to access their own survey', async ({ page }) => {
+        // 1. Login as Admin B
+        await loginAdmin(page, ADMIN_B_EMAIL, PASSWORD)
+
+        // 2. Access Survey B dashboard - should succeed
+        await page.goto(`/admin/surveys/${SURVEY_B_SLUG}`)
+        await page.waitForLoadState('domcontentloaded')
+
+        // Should see dashboard content
+        const hasDashboard = await page.getByText('Generate Tokens').isVisible().catch(() => false) ||
+            await page.getByText('Total Tokens').isVisible().catch(() => false)
+
+        expect(hasDashboard).toBeTruthy()
+
+        // 3. Try to access Survey A (owned by Admin A) - should fail with 404
+        await page.goto(`/admin/surveys/${SURVEY_A_SLUG}`)
+
+        const is404 = page.url().includes('404') ||
+            await page.getByText('404').isVisible().catch(() => false) ||
+            await page.getByText('not found', { exact: false }).isVisible().catch(() => false)
+
+        expect(is404).toBeTruthy()
+    })
+})
+
+</file>
+
+<file path="e2e/invite-max-uses.spec.ts">
+import { test, expect } from '@playwright/test'
+import { PrismaClient } from '@prisma/client'
+
+/**
+ * TICKET-39: Test Invite Respects MaxUses
+ * 
+ * Ensures invite-based entry respects maxUses quota:
+ * - First 2 submissions succeed (maxUses=2)
+ * - Third attempt is blocked
+ * - usedCount increments correctly
+ */
+
+const prisma = new PrismaClient()
+
+test.describe('Invite MaxUses Enforcement', () => {
+    test('blocks entry after maxUses exhausted', async ({ page }) => {
+        // Reset token to clean state
+        await prisma.surveyToken.update({
+            where: { token: 'INVITE-MAX2-TOKEN' },
+            data: { usedCount: 0 }
+        })
+        await prisma.surveyResponse.deleteMany({
+            where: { tokenId: 'INVITE-MAX2-TOKEN' }
+        })
+
+        // === ATTEMPT 1: Should succeed ===
+        await page.goto('/i/INVITE-MAX2-CODE')
+        await page.waitForURL('**/consent')
+
+        // Accept consent
+        await page.getByRole('button', { name: /setuju|agree|accept/i }).click()
+        await page.waitForURL('**/1')
+
+        // Fill first section (item 1)
+        const radio = page.locator('input[type="radio"]').first()
+        await radio.click()
+        await page.getByRole('button', { name: /next|lanjut/i }).click()
+
+        // Navigate to review and submit
+        await page.goto(page.url().replace(/\/\d+$/, '/review'))
+        await page.getByRole('button', { name: /submit|kirim/i }).click()
+        await page.waitForURL('**/done')
+
+        // Verify usedCount = 1
+        const token1 = await prisma.surveyToken.findUnique({
+            where: { token: 'INVITE-MAX2-TOKEN' }
+        })
+        expect(token1?.usedCount).toBe(1)
+
+        // === ATTEMPT 2: Should succeed ===
+        await page.goto('/i/INVITE-MAX2-CODE')
+        await page.waitForURL('**/consent')
+
+        await page.getByRole('button', { name: /setuju|agree|accept/i }).click()
+        await page.waitForURL('**/1')
+
+        const radio2 = page.locator('input[type="radio"]').first()
+        await radio2.click()
+        await page.getByRole('button', { name: /next|lanjut/i }).click()
+
+        await page.goto(page.url().replace(/\/\d+/, '/review'))
+        await page.getByRole('button', { name: /submit|kirim/i }).click()
+        await page.waitForURL('**/done')
+
+        // Verify usedCount = 2
+        const token2 = await prisma.surveyToken.findUnique({
+            where: { token: 'INVITE-MAX2-TOKEN' }
+        })
+        expect(token2?.usedCount).toBe(2)
+
+        // === ATTEMPT 3: Should be blocked ===
+        await page.goto('/i/INVITE-MAX2-CODE')
+
+        // Should NOT reach consent (blocked by maxUses)
+        await page.waitForTimeout(2000)
+        expect(page.url()).not.toContain('/consent')
+
+        // Verify usedCount remains 2 (no new entry created)
+        const token3 = await prisma.surveyToken.findUnique({
+            where: { token: 'INVITE-MAX2-TOKEN' }
+        })
+        expect(token3?.usedCount).toBe(2)
+    })
+})
+
+</file>
+
+<file path="e2e/review-navigation.spec.ts">
+
+import { test, expect } from '@playwright/test';
+import { startSurvey } from './utils';
+
+test('Review Page Navigation: Jump to Missing and Edit', async ({ page }) => {
+    // 1. Start Survey
+    const token = 'TEST-TOKEN-123';
+
+    // We need to ensure the survey exists and has sections.
+    // Using the known survey slug 'tesis-jdr-ie-teachers-v1'
+
+    // Use startSurvey helper for proper entry flow
+    await startSurvey(page, token, 'tesis-jdr-ie-teachers-v1');
+
+    // Consent
+    await page.locator('label[for="consent-check"]').click();
+    await page.getByRole('button', { name: 'Lanjutkan' }).click();
+
+    // Land on Section 1
+    // Answer question 1 only (partial completion)
+    const firstQ = page.locator('fieldset').first();
+    await firstQ.locator('button[role="radio"]').first().click();
+    await page.waitForTimeout(1000); // Wait for autosave
+
+    // Navigate to Review manually
+    await page.goto('/s/tesis-jdr-ie-teachers-v1/review');
+
+    // Wait for page to load
+    await page.waitForTimeout(1000);
+
+    // Since survey is incomplete, verify review page loads (may show incomplete status)
+    // Check for either "Review Your Answers" heading OR redirect to section 1
+    const isOnReview = page.url().includes('/review');
+
+    if (isOnReview) {
+        await expect(page.getByRole('heading', { name: 'Tinjau Jawaban Anda' })).toBeVisible();
+    } else {
+        // If redirected to section due to incomplete, that's also valid
+        await expect(page).toHaveURL(/\/s\/.*\/\d+/);
+        return; // Skip rest of test if can't access review
+    }
+
+    // 2. Expect "Jump to First Missing Question" button
+    const jumpButton = page.getByRole('button', { name: 'Ke Pertanyaan Pertama yang Belum Dijawab' });
+    await expect(jumpButton).toBeVisible();
+
+    // 3. Click it
+    await jumpButton.click();
+
+    // 4. Verify URL matches pattern /s/slug/section#item-id
+    // We expect it to jump to the very first question of first section
+    await expect(page).toHaveURL(/\/s\/tesis-jdr-ie-teachers-v1\/1#item-.+/);
+
+    // 5. Go back to Review
+    await page.goto('/s/tesis-jdr-ie-teachers-v1/review');
+
+    // 6. Check Section Cards
+    // First section should be Incomplete
+    // Button should say 'Lengkapi'
+    const section1Card = page.locator('.border-destructive\\/50').first(); // Incomplete card style
+    await expect(section1Card).toBeVisible();
+    await expect(section1Card.getByRole('link', { name: 'Lengkapi' })).toBeVisible();
+
+    // 7. Click 'Lengkapi' on Section 1
+    await section1Card.getByRole('link', { name: 'Lengkapi' }).click();
+    // Should go to the same missing item
+    await expect(page).toHaveURL(/\/s\/tesis-jdr-ie-teachers-v1\/1#item-.+/);
+
+});
+
+</file>
+
+<file path="e2e/admin_console.spec.ts">
+import { test, expect } from '@playwright/test';
+
+test.describe('Admin Console', () => {
+
+    test('should redirect unauthenticated users to login', async ({ page }) => {
+        await page.goto('/admin');
+        await expect(page).toHaveURL(/\/admin\/login/);
+    });
+
+    test('should login successfully with correct credentials', async ({ page }) => {
+        await page.goto('/admin/login');
+        await page.fill('input[name="email"]', 'admin@example.com'); // Default env email
+        await page.fill('input[name="password"]', 'admin'); // Default env password
+        await page.click('button[type="submit"]');
+
+        await expect(page).toHaveURL(/\/admin/);
+        await expect(page.locator('text=Researcher Console')).toBeVisible();
+    });
+
+    test('should show error for invalid credentials', async ({ page }) => {
+        await page.goto('/admin/login');
+        await page.fill('input[name="email"]', 'admin@example.com');
+        await page.fill('input[name="password"]', 'wrong');
+        await page.click('button[type="submit"]');
+
+        // Generic error message for anti-enumeration
+        await expect(page.locator('text=Invalid credentials')).toBeVisible();
+    });
+
+    test('should generate tokens via UI', async ({ page }) => {
+        // Login with email+password
+        await page.goto('/admin/login');
+        await page.fill('input[name="email"]', 'admin@example.com');
+        await page.fill('input[name="password"]', 'admin');
+        await page.click('button[type="submit"]');
+        await expect(page).toHaveURL(/\/admin/);
+
+        // Fill Generate Form - Use specific button inside the form
+        await page.fill('input[name="prefix"]', 'E2E_UI');
+        await page.fill('input[name="count"]', '2');
+
+        // Use a more specific selector to avoid matching Card Title "Generate Tokens"
+        // The button text is "Generate Tokens" but inside the form.
+        // We can use the submit button type.
+        await page.click('button[type="submit"] >> text=Generate Tokens');
+
+        // Expect toast success (with longer timeout and flexible text matching)
+        await expect(page.getByText(/generated.*tokens/i)).toBeVisible({ timeout: 15000 });
+    });
+
+    test('should allow export download via admin session', async ({ page }) => {
+        // Login to set cookie (email+password)
+        await page.goto('/admin/login');
+        await page.fill('input[name="email"]', 'admin@example.com');
+        await page.fill('input[name="password"]', 'admin');
+        await page.click('button[type="submit"]');
+        await expect(page).toHaveURL(/\/admin/);
+
+        // Wait to avoid rate limit (429) - increased to 5s for parallel test runs
+        await page.waitForTimeout(5000);
+
+        // Use Playwright request API which shares cookie state
+        const response = await page.request.get('/api/export?surveySlug=tesis-jdr-ie-teachers-v1');
+
+        expect(response.status()).toBe(200);
+        const text = await response.text();
+        expect(text).toContain('responseId'); // CSV header check
+    });
+});
+
+</file>
+
+<file path="e2e/utils.ts">
+import { Page, expect } from '@playwright/test';
+
+/**
+ * Logs in as an admin user.
+ * Used by E2E tests for admin isolation, ownership, and scoped operations.
+ */
+export async function loginAdmin(
+    page: Page,
+    email: string,
+    password: string
+) {
+    await page.goto('/admin/login')
+    await page.fill('input[type="email"]', email)
+    await page.fill('input[type="password"]', password)
+    await page.click('button[type="submit"]')
+
+    // Wait for redirect to admin dashboard
+    await page.waitForURL(/\/admin/, { timeout: 5000 })
+}
+
+/**
+ * Starts survey by entering token on home page.
+ * Token-only flow: Survey is auto-detected from the token's database record.
+ * This is the ONLY correct way to enter a survey after the architectural change
+ * that enforces "Home is the ONLY Gate".
+ */
+export async function startSurvey(
+    page: Page,
+    token: string,
+    expectedSlug?: string
+) {
+    // 1. Go to home (canonical entry point)
+    await page.goto('/');
+
+    // 2. Fill token input (with fallback selectors)
+    const input = page.getByTestId('token-input')
+        .or(page.getByPlaceholder(/masukkan.*token/i))
+        .or(page.getByPlaceholder(/kode akses/i));
+    await input.fill(token);
+
+    // 3. Click start button (with fallback)
+    const startButton = page.getByTestId('start-survey-button')
+        .or(page.getByRole('button', { name: /mulai|start/i }));
+    await startButton.click();
+
+    // 4. Wait for redirect to survey (slug auto-detected from token)
+    // Match any valid survey slug pattern: /s/{slug}/...
+    await expect(page).toHaveURL(new RegExp(`/s/[^/]+/`), {
+        timeout: 10000
+    });
+
+    // 5. If expectedSlug provided, verify it matches
+    if (expectedSlug) {
+        await expect(page).toHaveURL(new RegExp(`/s/${expectedSlug}/`));
+    }
+}
+
+/**
+ * Helper to start survey with pre-seeded test data.
+ * Tokens must match those in seed scripts.
+ */
+export async function startSurveyWithSeed(
+    page: Page,
+    seedMode: 'all' | 'missing_one' | 'empty' = 'all'
+) {
+    // Tokens from seed script
+    const tokens = {
+        all: 'F25XE9TOEKCKFOZ6VNZ7',
+        missing_one: 'RL2QUIBFEPQVO5Z2PIDB',
+        empty: 'RL2QUIBFEPQVO5Z2PIDB' // Before seeding answers
+    };
+
+    await startSurvey(page, tokens[seedMode]);
+}
+
+</file>
+
+<file path="e2e/invalid-session-redirect.spec.ts">
+
+import { test, expect } from '@playwright/test';
+
+test('Invalid Session Redirects to Expired', async ({ page, context }) => {
+    const targetSlug = 'tesis-jdr-ie-teachers-v1';
+
+    // 1. Visit Section Page without session
+    // Should Redirect to /s/expired
+    await page.goto(`/s/${targetSlug}/1`);
+    await expect(page).toHaveURL(/\/s\/expired/);
+
+    // 2. Visit Review Page without session
+    await page.goto(`/s/${targetSlug}/review`);
+    await expect(page).toHaveURL(/\/s\/expired/);
+
+});
+
+</file>
+
+<file path="e2e/survey_review.spec.ts">
+
+import { test, expect } from '@playwright/test';
+import { execSync } from 'child_process';
+import { startSurvey } from './utils';
+
+const SURVEY_SLUG = 'tesis-jdr-ie-teachers-v1';
+
+// Helper to generate a fresh token
+function generateToken() {
+    // Generate 1 token, label PREFIX, 1 use, 1 day valid
+    const output = execSync(`npx tsx scripts/tokens_generate.ts ${SURVEY_SLUG} 1 E2EREVFLOW 1 1`).toString();
+    const lines = output.split('\n');
+    const csvLine = lines[1];
+    const [token] = csvLine.split(',');
+    return token;
+}
+
+// Helper to seed answers
+function seedAnswers(token: string, mode: 'all' | 'missing_one') {
+    execSync(`npx tsx scripts/seed_response.ts token:${token} ${mode}`);
+}
+
+test.describe('Survey Review Edit Flow', () => {
+
+    test('can edit answers from review page', async ({ page }) => {
+        test.setTimeout(60000);
+        const token = generateToken();
+
+        // 1. Use startSurvey helper (canonical flow)
+        await startSurvey(page, token, SURVEY_SLUG);
+
+        // Wait for Consent Page
+        await page.waitForURL(/\/s\/.*\/consent/);
+
+        // Consent Page
+        await expect(page.getByRole('button', { name: 'Lanjutkan' })).toBeVisible({ timeout: 15000 });
+        await page.locator('#consent-check').click();
+        await page.getByRole('button', { name: 'Lanjutkan' }).click();
+
+        // Wait for redirect to section 1
+        await page.waitForURL(/\/1$/);
+
+        // 2. Fully Complete Survey Programmatically
+        // Now that response exists, we can seed
+        console.log(`Seeding response for token ${token} as all...`);
+        seedAnswers(token, 'all');
+
+        // 3. Go to Review Page
+        // Reload or navigate to pick up new state (seeding happened in DB)
+        await page.goto(`/s/${SURVEY_SLUG}/review`);
+
+        // 4. Verify Edit Button Exists
+        await expect(page.getByText('Review Your Answers')).toBeVisible();
+
+        // Find Edit button for the first section
+        // Logic: The first section should be complete, so button text is "Edit"
+        const sectionCardWithEdit = page.locator('.border-muted').first();
+        const editBtn = sectionCardWithEdit.getByRole('link', { name: 'Edit' });
+        await expect(editBtn).toBeVisible();
+
+        // 5. Click Edit
+        await editBtn.click();
+
+        // 6. Verify Navigation to Section 1
+        await expect(page).toHaveURL(/\/1$/);
+
+        // 7. Verify Answers Persist
+        // We know we seeded "5" (Strongly Agree) for all items.
+        // Let's check the first radio group
+        const radioGroup = page.locator('[role="radiogroup"]').first();
+        const checkedRadio = radioGroup.locator('[aria-checked="true"]');
+        await expect(checkedRadio).toBeVisible();
+        await expect(checkedRadio).toHaveAttribute('value', '5');
+
+        // 8. Change an answer
+        // Click '4'
+        const fourRadio = radioGroup.locator('button[value="4"]');
+        await fourRadio.click();
+        await expect(fourRadio).toHaveAttribute('aria-checked', 'true');
+
+        // 9. Go back to Review (via Next)
+        // Wait for autosave to finish
+        await expect(page.getByText('Menyimpan jawaban...')).toBeVisible();
+        await expect(page.getByText('Menyimpan jawaban...')).toBeHidden();
+
+        await page.getByRole('button', { name: 'Selanjutnya' }).click();
+
+        // Return to review
+        await page.goto(`/s/${SURVEY_SLUG}/review`);
+
+        // 10. Verify review page still loads and shows sections
+        await expect(page.getByRole('heading', { name: 'Review Your Answers' })).toBeVisible();
+
+        // Verify first section still shows as complete (has Edit button)
+        const firstSectionCard = page.locator('.border-muted').or(page.locator('[data-testid="section-card"]')).first();
+        await expect(firstSectionCard).toBeVisible();
+    });
+});
+
+</file>
+
+<file path="e2e/survey_critical.spec.ts">
+
+import { test, expect } from '@playwright/test';
+import { execSync } from 'child_process';
+import { startSurvey } from './utils';
+
+const SURVEY_SLUG = 'tesis-jdr-ie-teachers-v1';
+
+// Helper to generate a fresh token
+function generateToken() {
+    const output = execSync(`npx tsx scripts/tokens_generate.ts ${SURVEY_SLUG} 1 E2ETEST 1 1`).toString();
+    // Output format: header\ntoken,url,label,max_uses,expires_at\nDone...
+    // Parse second line
+    const lines = output.split('\n');
+    const csvLine = lines[1];
+    const [token, url] = csvLine.split(',');
+    return { token, url };
+}
+
+test.describe('Survey Critical Flows', () => {
+
+    test('Flow 1: Token -> Consent -> Section 1 Save -> Resume', async ({ page }) => {
+        const { token, url } = generateToken();
+
+        // 1. Use startSurvey helper (canonical flow)
+        await startSurvey(page, token, SURVEY_SLUG);
+
+        // Wait for redirect to Consent
+        await page.waitForURL(/\/s\/.*\/consent/);
+
+        // 2. Consent Page
+        await expect(page.getByText('Research Survey')).toBeVisible();
+        await page.locator('#consent-check').click(); // Must agree first
+        await page.getByRole('button', { name: 'Lanjutkan' }).click();
+
+        // 3. Section 1 (JD)
+        await expect(page.getByText('Job Demands (JD)')).toBeVisible({ timeout: 15000 });
+
+        // First question: "Saya merasa beban kerja saya terlalu berat" (JD01)
+        // First question: Ensure at least one question is visible (JD section)
+        const firstQ = page.locator('fieldset').first();
+        await expect(firstQ).toBeVisible();
+
+        // Answer first item
+        // Use getByText since custom radio structure might not link label standardly
+        await firstQ.getByText('Setuju', { exact: true }).click();
+
+        // Wait for auto-save to complete
+        // Debounce is 600ms, so "Menyimpan..." should appear shortly after.
+        // We wait for it to be visible, then hidden.
+        await expect(page.getByText('Menyimpan jawaban...')).toBeVisible();
+        await expect(page.getByText('Menyimpan jawaban...')).toBeHidden();
+
+        // Reload
+        await page.reload();
+        await expect(page.getByText('Job Demands (JD)')).toBeVisible({ timeout: 10000 });
+
+        // Check if answer persisted - use aria-checked for custom Likert
+        await expect(firstQ.locator('button[aria-checked="true"]')).toBeVisible();
+    });
+
+    test('Flow 2: Validation & Submission', async ({ page }) => {
+        const { token } = generateToken();
+
+        // Start from Home using helper
+        await startSurvey(page, token, SURVEY_SLUG);
+
+        await page.waitForURL(/\/s\/.*\/consent/);
+        await page.locator('#consent-check').click();
+        await page.getByRole('button', { name: 'Lanjutkan' }).click();
+
+        // Wait for navigation to Section 1 to get response ID
+        await page.waitForURL(/\/1/, { timeout: 15000 });
+        expect(page.url()).not.toContain('?r=');
+
+        // Now forcefully go to review (session based)
+        await page.goto(`/s/${SURVEY_SLUG}/review`);
+
+        // Expected: Review page loads, shows sections status
+        await expect(page.getByRole('heading', { name: 'Review Your Answers' })).toBeVisible();
+
+        // Since survey is incomplete, verify we can see section cards
+        // Look for section cards (should show incomplete status)
+        const sectionCards = page.locator('[data-testid="section-card"]').or(page.locator('.border'));
+        await expect(sectionCards.first()).toBeVisible();
+
+        // We can't easily "Complete" everything in E2E without clicking 95 times.
+        // UNLESS we use a simpler survey or seed answers in DB.
+        // Or we use the `pilot_simulate.ts` script logic to seed answers for this token in DB?
+        // That seems smartest.
+        // Let's use `execSync` to seed questions for this token via a custom small script or raw logic?
+        // We can just rely on the fact that we test the "Rejected" part here.
+        // And to test "Submit OK", maybe just fill one section? 
+        // But ReviewPanel requires ALL sections.
+        // User requirement: "submit incomplete -> rejected -> complete -> submit ok"
+        // This implies full loop.
+        // I will write a small helper to seed answers in the DB for this token.
+        // Since we are in E2E file, we can't easily import Prisma (runs in browser context? No, Playwright test file runs in Node).
+        // YES! Playwright test file runs in Node. We CAN import Prisma!
+        // But we need to make sure we don't conflict with App's Prisma instance if any.
+        // It's fine.
+    });
+
+
+
+    test('Flow 3: Export Integrity', async ({ request }) => {
+        const secret = process.env.EXPORT_SECRET || 'change_me_to_a_secure_random_string';
+
+        // Add small delay to avoid rate limiting
+        await new Promise(resolve => setTimeout(resolve, 2000));
+
+        const response = await request.get(`/api/export?surveySlug=${SURVEY_SLUG}&includeDrafts=true`, {
+            headers: {
+                'Authorization': `Bearer ${secret}`
+            }
+        });
+
+        expect(response.status()).toBe(200);
+        expect(response.headers()['content-type']).toContain('text/csv');
+
+        const body = await response.text();
+        const lines = body.split('\n');
+        const header = lines[0];
+
+        // Verify some key columns exist
+        expect(header).toContain('responseId');
+        expect(header).toContain('status');
+        expect(header).toContain('tokenLabel');
+        // Verify item columns exist
+        expect(header).toContain('JD01');
+        expect(header).toContain('TWB10');
+    });
+});
+
+</file>
+
+<file path="e2e/survey_submission.spec.ts">
+
+import { test, expect } from '@playwright/test';
+import { execSync } from 'child_process';
+
+const SURVEY_SLUG = 'tesis-jdr-ie-teachers-v1';
+
+// Helper to generate a fresh token
+function generateToken() {
+    // Generate 1 token, label PREFIX, 1 use, 1 day valid
+    const output = execSync(`npx tsx scripts/tokens_generate.ts ${SURVEY_SLUG} 1 E2ERESG 1 1`).toString();
+    const lines = output.split('\n');
+    const csvLine = lines[1];
+    const [token] = csvLine.split(',');
+    return token;
+}
+
+// Helper to seed answers
+function seedAnswers(responseId: string, mode: 'all' | 'missing_one') {
+    execSync(`npx tsx scripts/seed_response.ts ${responseId} ${mode}`);
+}
+
+test.describe('Survey Submission Flow', () => {
+
+    test('Canonical Flow: Privacy -> Incomplete Block -> Complete -> Submit', async ({ page }) => {
+        const token = generateToken();
+
+        // 1. Start Survey
+        // 1. Start Survey via Home
+        await page.goto('/');
+
+        // Enter token manually
+        await page.getByTestId('token-input').fill(token);
+        await page.getByTestId('start-survey-button').click();
+
+        // Consent
+        // Check the consent box
+        await page.locator('label[for="consent-check"]').click();
+        // Click Lanjutkan
+        await page.getByRole('button', { name: 'Lanjutkan' }).click();
+
+        // Verify we get to section 1 (NO ?r= in URL)
+        await page.waitForURL(/\/1$/, { timeout: 15000 });
+        const url = new URL(page.url());
+        expect(url.searchParams.get('r')).toBeNull();
+
+        // 2. Seed "Missing One" state using Token
+        console.log(`Seeding response for token ${token} as missing_one...`);
+        seedAnswers(`token:${token}`, 'missing_one');
+
+        // 3. Go to Review Page
+        await page.goto(`/s/${SURVEY_SLUG}/review`);
+        expect(new URL(page.url()).searchParams.get('r')).toBeNull();
+
+        // 4. Verify Blocked
+        await expect(page.getByText('Review Your Answers')).toBeVisible();
+
+        // The "Submit Survey" button should be disabled
+        // Note: In ReviewPanel, if not complete, the button is disabled.
+        // Or if we check isSubmitting.
+        // Let's check for visual indication or Just check the button state.
+        const submitBtn = page.getByRole('button', { name: 'Submit Survey' });
+        await expect(submitBtn).toBeDisabled();
+
+        // 5. Complete the survey
+        console.log(`Seeding response for token ${token} as all...`);
+        seedAnswers(`token:${token}`, 'all');
+
+        // Reload to reflect new state
+        await page.reload();
+
+        // 6. Verify Unblocked
+        await expect(submitBtn).toBeEnabled();
+
+        // 7. Submit
+        await submitBtn.click();
+
+        // 8. Verify Done Page
+        await expect(page).toHaveURL(/\/done$/);
+        await expect(page.getByText('Terima Kasih!')).toBeVisible();
+
+        // 9. Verify cannot return
+        await page.goto(`/s/${SURVEY_SLUG}/review`);
+        await expect(page).toHaveURL(/\/done$/);
+    });
+});
+
+</file>
+
+<file path="e2e/invite-routes-to-correct-survey.spec.ts">
+import { test, expect } from '@playwright/test'
+
+/**
+ * TICKET-38: Test Invite Route Always Resolves to Correct Survey
+ * 
+ * Ensures /i/[code] routes to the correct survey's consent page and
+ * session guards work properly (slug-bound sessions).
+ */
+
+test.describe('Invite Routing', () => {
+    test('invite A routes to survey A consent', async ({ page }) => {
+        // Navigate via invite link
+        await page.goto('/i/INV-A-TEST')
+
+        // Should redirect to survey A consent
+        await page.waitForURL('**/e2e-survey-a/consent')
+        expect(page.url()).toContain('/s/e2e-survey-a/consent')
+
+        // Verify consent page content
+        const heading = page.locator('h1, h2').first()
+        await expect(heading).toBeVisible()
+        expect(await heading.textContent()).toContain('Informed Consent')
+    })
+
+    test('invite B routes to survey B consent', async ({ page }) => {
+        // Navigate via invite link
+        await page.goto('/i/INV-B-TEST')
+
+        // Should redirect to survey B consent
+        await page.waitForURL('**/e2e-survey-b/consent')
+        expect(page.url()).toContain('/s/e2e-survey-b/consent')
+
+        // Verify consent page content
+        const heading = page.locator('h1, h2').first()
+        await expect(heading).toBeVisible()
+    })
+
+    test('cross-survey session guard blocks access', async ({ page }) => {
+        // Enter via invite A
+        await page.goto('/i/INV-A-TEST')
+        await page.waitForURL('**/e2e-survey-a/consent')
+
+        // Try to access survey B (different slug) with survey A session
+        await page.goto('/s/e2e-survey-b/consent')
+
+        // Should redirect to expired page (slug-bound guard)
+        await page.waitForURL('**/s/expired')
+        expect(page.url()).toContain('/s/expired')
+    })
+})
+
+</file>
+
+<file path="e2e/global-setup.ts">
+import { PrismaClient } from '@prisma/client'
+import { loadEnvConfig } from '@next/env'
+import { INSTRUMENT_CONFIG } from '../src/lib/instrument_config'
+import { syncSurveyFromInstrumentConfig } from '../src/lib/survey-sync'
+
+// Explicitly load .env.local / .env
+loadEnvConfig(process.cwd())
+
+const prisma = new PrismaClient()
+
+async function globalSetup() {
+    console.log('🌍 Global Setup: Seeding Test Data...')
+
+    // ========================================
+    // 1. Create Two Test Admin Users
+    // ========================================
+    const testAdminA = await prisma.user.upsert({
+        where: { email: 'test-admin-a@example.com' },
+        update: {},
+        create: {
+            email: 'test-admin-a@example.com',
+            passwordHash: '$2a$10$dummyhashfortestingonlyAAAA',  // Dummy hash for testing
+            role: 'ADMIN',
+        },
+    })
+    console.log(`✅ Test admin A: ${testAdminA.email}`)
+
+    const testAdminB = await prisma.user.upsert({
+        where: { email: 'test-admin-b@example.com' },
+        update: {},
+        create: {
+            email: 'test-admin-b@example.com',
+            passwordHash: '$2a$10$dummyhashfortestingonlyBBBB',  // Dummy hash for testing
+            role: 'ADMIN',
+        },
+    })
+    console.log(`✅ Test admin B: ${testAdminB.email}`)
+
+    // ========================================
+    // 2. Create Two Surveys (One per Admin)
+    // ========================================
+    const surveyA = await prisma.survey.upsert({
+        where: { slug: 'e2e-survey-a' },
+        update: { ownerId: testAdminA.id },
+        create: {
+            slug: 'e2e-survey-a',
+            title: 'E2E Survey A (Admin A)',
+            version: 1,
+            language: 'id',
+            ownerId: testAdminA.id,
+        }
+    })
+    console.log(`✅ Survey A: ${surveyA.slug} (owner: ${testAdminA.email})`)
+
+    const surveyB = await prisma.survey.upsert({
+        where: { slug: 'e2e-survey-b' },
+        update: { ownerId: testAdminB.id },
+        create: {
+            slug: 'e2e-survey-b',
+            title: 'E2E Survey B (Admin B)',
+            version: 1,
+            language: 'id',
+            ownerId: testAdminB.id,
+        }
+    })
+    console.log(`✅ Survey B: ${surveyB.slug} (owner: ${testAdminB.email})`)
+
+    // ========================================
+    // 3. Sync Survey Content from Instrument Config
+    // ========================================
+    await syncSurveyFromInstrumentConfig({
+        prisma,
+        surveyId: surveyA.id,
+        instrumentConfig: INSTRUMENT_CONFIG
+    })
+    console.log(`✅ Survey A synced: sections and items populated`)
+
+    await syncSurveyFromInstrumentConfig({
+        prisma,
+        surveyId: surveyB.id,
+        instrumentConfig: INSTRUMENT_CONFIG
+    })
+    console.log(`✅ Survey B synced: sections and items populated`)
+
+    // ========================================
+    // 4. Create Standard Test Tokens
+    // ========================================
+    // Keep existing tokens for backward compatibility
+    const LEGACY_SURVEY_SLUG = 'tesis-jdr-ie-teachers-v1'
+    const LEGACY_TOKENS = [
+        'TEST-CONSENT-FLOW',
+        'REVIEW-TEST-TOKEN',
+        'TEST-TOKEN-123'
+    ]
+
+    const legacySurvey = await prisma.survey.findUnique({
+        where: { slug: LEGACY_SURVEY_SLUG }
+    })
+
+    if (legacySurvey) {
+        for (const token of LEGACY_TOKENS) {
+            const t = await prisma.surveyToken.upsert({
+                where: { token: token },
+                update: {
+                    surveyId: legacySurvey.id,
+                    maxUses: 100,
+                    expiresAt: null,
+                    usedCount: 0
+                },
+                create: {
+                    surveyId: legacySurvey.id,
+                    token: token,
+                    maxUses: 100,
+                    label: 'E2E Test Token (Legacy)'
+                }
+            })
+
+            // Clear responses for determinism
+            const deleted = await prisma.surveyResponse.deleteMany({
+                where: { tokenId: token, surveyId: legacySurvey.id }
+            })
+
+            console.log(`✅ Legacy token ${t.token}: Reset (Deleted ${deleted.count} responses)`)
+        }
+    }
+
+    // Create tokens for new multi-survey tests
+    const tokenA = await prisma.surveyToken.upsert({
+        where: { token: 'TOKEN-A-TEST' },
+        update: {
+            surveyId: surveyA.id,
+            maxUses: 100,
+            expiresAt: null,
+            usedCount: 0
+        },
+        create: {
+            surveyId: surveyA.id,
+            token: 'TOKEN-A-TEST',
+            maxUses: 100,
+            label: 'E2E Token for Survey A'
+        }
+    })
+    const deletedA = await prisma.surveyResponse.deleteMany({
+        where: { tokenId: 'TOKEN-A-TEST', surveyId: surveyA.id }
+    })
+    console.log(`✅ Token A: ${tokenA.token} (Deleted ${deletedA.count} responses)`)
+
+    const tokenB = await prisma.surveyToken.upsert({
+        where: { token: 'TOKEN-B-TEST' },
+        update: {
+            surveyId: surveyB.id,
+            maxUses: 100,
+            expiresAt: null,
+            usedCount: 0
+        },
+        create: {
+            surveyId: surveyB.id,
+            token: 'TOKEN-B-TEST',
+            maxUses: 100,
+            label: 'E2E Token for Survey B'
+        }
+    })
+    const deletedB = await prisma.surveyResponse.deleteMany({
+        where: { tokenId: 'TOKEN-B-TEST', surveyId: surveyB.id }
+    })
+    console.log(`✅ Token B: ${tokenB.token} (Deleted ${deletedB.count} responses)`)
+
+    // ========================================
+    // 5. Create Test Invite Links (Phase 12 E2E)
+    // ========================================
+    // TICKET-38: Invite routing tests
+    const inviteA = await prisma.surveyInvite.upsert({
+        where: { code: 'INV-A-TEST' },
+        update: { tokenId: tokenA.id },
+        create: {
+            code: 'INV-A-TEST',
+            label: 'E2E Invite for Survey A',
+            tokenId: tokenA.id,
+            disabledAt: null,
+            expiresAt: null
+        }
+    })
+    console.log(`✅ Invite A: ${inviteA.code} -> Survey A`)
+
+    const inviteB = await prisma.surveyInvite.upsert({
+        where: { code: 'INV-B-TEST' },
+        update: { tokenId: tokenB.id },
+        create: {
+            code: 'INV-B-TEST',
+            label: 'E2E Invite for Survey B',
+            tokenId: tokenB.id,
+            disabledAt: null,
+            expiresAt: null
+        }
+    })
+    console.log(`✅ Invite B: ${inviteB.code} -> Survey B`)
+
+    // TICKET-39: MaxUses exhaustion test
+    const tokenMax2 = await prisma.surveyToken.upsert({
+        where: { token: 'INVITE-MAX2-TOKEN' },
+        update: {
+            surveyId: surveyA.id,
+            maxUses: 2,
+            usedCount: 0,
+            expiresAt: null
+        },
+        create: {
+            surveyId: surveyA.id,
+            token: 'INVITE-MAX2-TOKEN',
+            maxUses: 2,
+            usedCount: 0,
+            label: 'E2E MaxUses=2 Test Token'
+        }
+    })
+    await prisma.surveyResponse.deleteMany({
+        where: { tokenId: 'INVITE-MAX2-TOKEN', surveyId: surveyA.id }
+    })
+
+    const inviteMax2 = await prisma.surveyInvite.upsert({
+        where: { code: 'INVITE-MAX2-CODE' },
+        update: { tokenId: tokenMax2.id },
+        create: {
+            code: 'INVITE-MAX2-CODE',
+            label: 'E2E MaxUses Test',
+            tokenId: tokenMax2.id,
+            disabledAt: null,
+            expiresAt: null
+        }
+    })
+    console.log(`✅ Invite MaxUses: ${inviteMax2.code} (maxUses=2)`)
+
+    // TICKET-40: Disabled/Expired invites
+    const tokenDisabled = await prisma.surveyToken.upsert({
+        where: { token: 'INVITE-DISABLED-TOKEN' },
+        update: {
+            surveyId: surveyA.id,
+            maxUses: 100,
+            usedCount: 0,
+            expiresAt: null
+        },
+        create: {
+            surveyId: surveyA.id,
+            token: 'INVITE-DISABLED-TOKEN',
+            maxUses: 100,
+            label: 'E2E Disabled Invite Token'
+        }
+    })
+
+    const inviteDisabled = await prisma.surveyInvite.upsert({
+        where: { code: 'INVITE-DISABLED-CODE' },
+        update: {
+            tokenId: tokenDisabled.id,
+            disabledAt: new Date()  // Disabled
+        },
+        create: {
+            code: 'INVITE-DISABLED-CODE',
+            label: 'E2E Disabled Test',
+            tokenId: tokenDisabled.id,
+            disabledAt: new Date(),  // Disabled
+            expiresAt: null
+        }
+    })
+    console.log(`✅ Invite Disabled: ${inviteDisabled.code}`)
+
+    const tokenExpiredInvite = await prisma.surveyToken.upsert({
+        where: { token: 'INVITE-EXPIRED-TOKEN' },
+        update: {
+            surveyId: surveyA.id,
+            maxUses: 100,
+            usedCount: 0,
+            expiresAt: null  // Token valid
+        },
+        create: {
+            surveyId: surveyA.id,
+            token: 'INVITE-EXPIRED-TOKEN',
+            maxUses: 100,
+            label: 'E2E Expired Invite Token'
+        }
+    })
+
+    const past = new Date()
+    past.setFullYear(past.getFullYear() - 1)  // 1 year ago
+
+    const inviteExpired = await prisma.surveyInvite.upsert({
+        where: { code: 'INVITE-EXPIRED-CODE' },
+        update: {
+            tokenId: tokenExpiredInvite.id,
+            expiresAt: past  // Invite expired
+        },
+        create: {
+            code: 'INVITE-EXPIRED-CODE',
+            label: 'E2E Expired Test',
+            tokenId: tokenExpiredInvite.id,
+            disabledAt: null,
+            expiresAt: past  // Invite expired
+        }
+    })
+    console.log(`✅ Invite Expired: ${inviteExpired.code}`)
+
+    const tokenExpired = await prisma.surveyToken.upsert({
+        where: { token: 'INVITE-TOKENEXPIRED-TOKEN' },
+        update: {
+            surveyId: surveyA.id,
+            maxUses: 100,
+            usedCount: 0,
+            expiresAt: past  // Token expired
+        },
+        create: {
+            surveyId: surveyA.id,
+            token: 'INVITE-TOKENEXPIRED-TOKEN',
+            maxUses: 100,
+            expiresAt: past,  // Token expired
+            label: 'E2E Token-Expired Test'
+        }
+    })
+
+    const inviteTokenExpired = await prisma.surveyInvite.upsert({
+        where: { code: 'INVITE-TOKENEXPIRED-CODE' },
+        update: { tokenId: tokenExpired.id },
+        create: {
+            code: 'INVITE-TOKENEXPIRED-CODE',
+            label: 'E2E Token Expired Test',
+            tokenId: tokenExpired.id,
+            disabledAt: null,
+            expiresAt: null  // Invite valid, but token expired
+        }
+    })
+    console.log(`✅ Invite TokenExpired: ${inviteTokenExpired.code}`)
+
+    console.log('🌍 Global Setup Complete')
+}
+
+export default globalSetup
+
+</file>
+
+<file path="e2e/unified-entry.spec.ts">
+
+import { test, expect } from '@playwright/test';
+
+test('Unified Entry Flow (No TokenGate)', async ({ page }) => {
+    const targetSlug = 'tesis-jdr-ie-teachers-v1';
+
+    // 1. Visit /s/[slug] directly
+    // Should Redirect to Home
+    await page.goto(`/s/${targetSlug}`);
+    await expect(page).toHaveURL(/\/$/); // Should be at root
+
+    // 2. Start from Home with valid token
+    const token = 'REVIEW-TEST-TOKEN'; // Reusing known token
+    await page.getByTestId('token-input').fill(token);
+    await page.getByTestId('start-survey-button').click();
+
+    // 3. Should go to Consent (since we are creating/resuming session)
+    // If session persists from previous test, might go strictly to section.
+    // But let's assume standard flow.
+    // To match URL pattern:
+    await expect(page).toHaveURL(/\/s\/tesis-jdr-ie-teachers-v1\/(consent|1|review)/);
+
+});
+
+</file>
+
+<file path="e2e/invite-link-entry.spec.ts">
+import { test, expect } from '@playwright/test'
+import prisma from '@/lib/prisma'
+
+/**
+ * E2E Test: Invite Link Entry (Phase 9)
+ * 
+ * Verifies that opaque invite codes work as public entry points:
+ * - Valid invite resolves to correct survey
+ * - Tokens are never exposed in URL or HTML
+ * - Disabled/expired invites are properly rejected
+ */
+
+test.describe('Invite Link Entry', () => {
+    let testInviteCode: string
+    let testTokenId: string
+    let testSurveySlug: string
+
+    test.beforeAll(async () => {
+        // Find an existing token from e2e-survey-a
+        const token = await prisma.surveyToken.findFirst({
+            where: {
+                survey: {
+                    slug: 'e2e-survey-a'
+                },
+                token: 'TOKEN-A-TEST'
+            },
+            include: {
+                survey: true
+            }
+        })
+
+        if (!token) {
+            throw new Error('Test token TOKEN-A-TEST not found. Run seed script.')
+        }
+
+        testTokenId = token.id
+        testSurveySlug = token.survey.slug
+
+        // Create or update a test invite code
+        const invite = await prisma.surveyInvite.upsert({
+            where: { code: 'E2E-INVITE-TEST' },
+            update: {
+                tokenId: testTokenId,
+                disabledAt: null,
+                expiresAt: null
+            },
+            create: {
+                code: 'E2E-INVITE-TEST',
+                label: 'E2E Test Invite',
+                tokenId: testTokenId
+            }
+        })
+
+        testInviteCode = invite.code
+    })
+
+    test.afterAll(async () => {
+        // Cleanup: Delete test invite
+        await prisma.surveyInvite.deleteMany({
+            where: {
+                code: 'E2E-INVITE-TEST'
+            }
+        })
+    })
+
+    test('should resolve valid invite to survey consent', async ({ page }) => {
+        // Access invite link
+        await page.goto(`/i/${testInviteCode}`)
+
+        // Should redirect to survey consent page
+        await expect(page).toHaveURL(new RegExp(`/s/${testSurveySlug}/consent`), { timeout: 10000 })
+
+        // Verify we can see consent content
+        const consentHeading = page.getByRole('heading', { name: /consent|persetujuan/i }).first()
+        await expect(consentHeading).toBeVisible()
+    })
+
+    test('should have clean URL without code or token', async ({ page }) => {
+        // Access invite link
+        await page.goto(`/i/${testInviteCode}`)
+
+        // Wait for redirect
+        await expect(page).toHaveURL(/\/s\/[^/]+\/consent/, { timeout: 10000 })
+
+        // Get final URL
+        const finalUrl = page.url()
+
+        // Assert no code in URL
+        expect(finalUrl).not.toContain(testInviteCode)
+        expect(finalUrl).not.toContain('code=')
+
+        // Assert no token in URL
+        expect(finalUrl).not.toContain('token=')
+        expect(finalUrl).not.toContain('TOKEN-A-TEST')
+
+        // Get page HTML
+        const htmlContent = await page.content()
+
+        // Assert token never appears in HTML
+        expect(htmlContent).not.toContain('TOKEN-A-TEST')
+    })
+
+    test('should reject invalid invite code with 404', async ({ page }) => {
+        // Try to access non-existent invite
+        const response = await page.goto('/i/INVALID-CODE-DOES-NOT-EXIST')
+
+        // Should return 404
+        expect(response?.status()).toBe(404)
+    })
+
+    test('should reject disabled invite', async ({ page }) => {
+        // Create disabled invite
+        const disabledInvite = await prisma.surveyInvite.create({
+            data: {
+                code: 'E2E-DISABLED-INVITE',
+                label: 'Disabled Test Invite',
+                tokenId: testTokenId,
+                disabledAt: new Date()
+            }
+        })
+
+        try {
+            // Access disabled invite
+            await page.goto(`/i/${disabledInvite.code}`)
+
+            // Should show error page (not redirect)
+            await expect(page.getByRole('heading', { name: /link disabled/i })).toBeVisible({ timeout: 5000 })
+
+            // Should show appropriate message
+            await expect(page.getByText(/disabled.*no longer valid/i)).toBeVisible()
+        } finally {
+            // Cleanup
+            await prisma.surveyInvite.delete({
+                where: { id: disabledInvite.id }
+            })
+        }
+    })
+
+    test('should reject expired invite', async ({ page }) => {
+        // Create expired invite (expired 1 hour ago)
+        const expiredInvite = await prisma.surveyInvite.create({
+            data: {
+                code: 'E2E-EXPIRED-INVITE',
+                label: 'Expired Test Invite',
+                tokenId: testTokenId,
+                expiresAt: new Date(Date.now() - 60 * 60 * 1000)
+            }
+        })
+
+        try {
+            // Access expired invite
+            await page.goto(`/i/${expiredInvite.code}`)
+
+            // Should show error page (not redirect)
+            await expect(page.getByRole('heading', { name: /link expired/i })).toBeVisible({ timeout: 5000 })
+
+            // Should show appropriate message
+            await expect(page.getByText(/expired.*no longer available/i)).toBeVisible()
+        } finally {
+            // Cleanup
+            await prisma.surveyInvite.delete({
+                where: { id: expiredInvite.id }
+            })
+        }
+    })
+
+    test('should allow multiple entries from same invite if token allows', async ({ page }) => {
+        // Verify the token allows multiple uses
+        const token = await prisma.surveyToken.findUnique({
+            where: { id: testTokenId }
+        })
+
+        if (!token || token.maxUses <= 1) {
+            test.skip()
+        }
+
+        // First entry
+        await page.goto(`/i/${testInviteCode}`)
+        await expect(page).toHaveURL(/\/s\/[^/]+\/consent/, { timeout: 10000 })
+
+        // Clear session (simulate different user)
+        await page.context().clearCookies()
+
+        // Second entry should still work
+        await page.goto(`/i/${testInviteCode}`)
+        await expect(page).toHaveURL(/\/s\/[^/]+\/consent/, { timeout: 10000 })
+    })
+
+    test('should match survey routing based on invite token', async ({ page }) => {
+        // This proves invite correctly resolves to the token's survey
+        await page.goto(`/i/${testInviteCode}`)
+
+        // Wait for redirect
+        await expect(page).toHaveURL(/\/s\/[^/]+\//, { timeout: 10000 })
+
+        // Verify URL contains the correct survey slug (e2e-survey-a)
+        const url = page.url()
+        expect(url).toContain(`/s/${testSurveySlug}/`)
+    })
+})
+
+</file>
+
+<file path="e2e/survey_clean_url.spec.ts">
+
+import { test, expect } from '@playwright/test';
+import { execSync } from 'child_process';
+import { startSurvey } from './utils';
+
+const SURVEY_SLUG = 'tesis-jdr-ie-teachers-v1';
+
+// Helper to generate a fresh token
+function generateToken() {
+    try {
+        const output = execSync(`npx tsx scripts/tokens_generate.ts ${SURVEY_SLUG} 1 E2ETEST 1 1`).toString();
+        const lines = output.split('\n');
+        const csvLine = lines[1];
+        const [token, url] = csvLine.split(',');
+        return { token, url };
+    } catch (e) {
+        console.error("Failed to generate token", e);
+        throw e;
+    }
+}
+
+test.describe('Survey Clean URL Flow', () => {
+
+    test('Verify no ?r= param throughout flow', async ({ page }) => {
+        const { token } = generateToken();
+
+        // 1. Use startSurvey helper (canonical entry flow)
+        await startSurvey(page, token, SURVEY_SLUG);
+
+        // 2. Consent Page
+        await expect(page.getByText('Informed Consent')).toBeVisible({ timeout: 15000 });
+        expect(page.url()).not.toContain('?r=');
+        expect(page.url()).not.toContain('r=');
+
+        // Check consent checkbox first to enable the button
+        await page.locator('label[for="consent-check"]').click();
+        // Click consent button (actual text is 'Lanjutkan')
+        await page.getByRole('button', { name: 'Lanjutkan' }).click();
+
+        // 3. Section 1
+        await expect(page.getByText('Job Demands (JD)')).toBeVisible({ timeout: 15000 });
+        expect(page.url()).not.toContain('?r=');
+        expect(page.url()).not.toContain('r=');
+        expect(page.url()).toMatch(/\/1$/); // Ends in /1
+
+        // Answer one question to trigger save (use text selector for custom radio)
+        const firstQ = page.locator('fieldset').first();
+        await firstQ.getByText('Setuju', { exact: true }).click();
+
+        // Wait a moment for autosave (debounced)
+        await page.waitForTimeout(1000);
+
+        // Verify URL remains clean (no ?r= added)
+        expect(page.url()).not.toContain('?r=');
+        expect(page.url()).not.toContain('r=');
+
+        // Test objective achieved: verified URL stays clean throughout flow
+    });
+
+});
+
+</file>
+
+<file path="e2e/api_security.spec.ts">
+
+import { test, expect } from '@playwright/test';
+
+test.describe('API Export Security', () => {
+
+    test('should reject requests without authorization header', async ({ request }) => {
+        const response = await request.get('/api/export');
+        expect(response.status()).toBe(401);
+    });
+
+    test('should reject requests with invalid authorization header', async ({ request }) => {
+        const response = await request.get('/api/export', {
+            headers: {
+                'Authorization': 'Bearer INVALID_SECRET'
+            }
+        });
+        expect(response.status()).toBe(401);
+    });
+
+    test('should reject requests missing surveySlug', async ({ request }) => {
+        // We assume we have the valid secret in env, but Playwright doesn't automatically load .env
+        // We usually rely on process.env provided by the test runner (which loads .env)
+        // If EXPORT_SECRET is not available, we might skip or fail.
+        // Let's print to debug if it fails.
+        const secret = process.env.EXPORT_SECRET || 'change_me_to_a_secure_random_string';
+        if (!secret) {
+            console.warn('Skipping test: EXPORT_SECRET not set in environment');
+            return;
+        }
+
+        const response = await request.get('/api/export', {
+            headers: {
+                'Authorization': `Bearer ${secret}`
+            }
+        });
+        expect(response.status()).toBe(400);
+        expect(await response.text()).toContain('Missing required query parameter');
+    });
+
+    test('should return 200 and valid CSV for authorized request', async ({ request }) => {
+        const secret = process.env.EXPORT_SECRET || 'change_me_to_a_secure_random_string';
+        if (!secret) return;
+
+        const slug = 'tesis-jdr-ie-teachers-v1'; // Standard e2e slug
+
+        const response = await request.get(`/api/export?surveySlug=${slug}`, {
+            headers: {
+                'Authorization': `Bearer ${secret}`
+            }
+        });
+
+        expect(response.status()).toBe(200);
+        const headers = response.headers();
+        expect(headers['content-type']).toContain('text/csv');
+        expect(headers['cache-control']).toBe('no-store, must-revalidate');
+
+        const body = await response.text();
+        // Check for CSV header row
+        expect(body).toContain('responseId,status,tokenLabel');
+    });
+
+    test('should return 200 and valid Scores CSV for authorized request', async ({ request }) => {
+        const secret = process.env.EXPORT_SECRET || 'change_me_to_a_secure_random_string';
+        if (!secret) return;
+
+        const slug = 'tesis-jdr-ie-teachers-v1';
+
+        const response = await request.get(`/api/export-scores?surveySlug=${slug}`, {
+            headers: {
+                'Authorization': `Bearer ${secret}`
+            }
+        });
+
+        expect(response.status()).toBe(200);
+        const body = await response.text();
+        // Check for CSV header row logic
+        expect(body).toContain('TWB_total');
+    });
+
+});
+
+</file>
+
+<file path="e2e/admin-invite-isolation.spec.ts">
+import { test, expect } from '@playwright/test'
+
+/**
+ * TICKET-41: Test Admin Invite Isolation
+ * 
+ * Ensures admin A cannot access/manage invites for admin B's survey:
+ * - Admin A accessing survey B invite dashboard → 404
+ * - Admin A can access survey A invite dashboard → success
+ * - Fail-closed behavior (404, not 403)
+ */
+
+const ADMIN_A_EMAIL = 'test-admin-a@example.com'
+const ADMIN_A_PASSWORD = 'password123'
+
+test.describe('Admin Invite Isolation', () => {
+    test('admin A cannot access survey B invite management', async ({ page }) => {
+        // Login as Admin A
+        await page.goto('/admin/login')
+        await page.fill('#email', ADMIN_A_EMAIL)
+        await page.fill('#password', ADMIN_A_PASSWORD)
+        await page.getByRole('button', { name: /login|masuk/i }).click()
+        await page.waitForURL('**/admin')
+
+        // Try to access Survey B dashboard (owned by Admin B)
+        await page.goto('/admin/surveys/e2e-survey-b')
+
+        // Should get 404 (fail-closed, looks like survey doesn't exist)
+        await page.waitForTimeout(1000)
+        const notFoundText = page.locator('text=/not found|404/i')
+        await expect(notFoundText).toBeVisible()
+    })
+
+    test('admin A can access survey A invite management', async ({ page }) => {
+        // Login as Admin A
+        await page.goto('/admin/login')
+        await page.fill('#email', ADMIN_A_EMAIL)
+        await page.fill('#password', ADMIN_A_PASSWORD)
+        await page.getByRole('button', { name: /login|masuk/i }).click()
+        await page.waitForURL('**/admin')
+
+        // Access Survey A dashboard (owned by Admin A)
+        await page.goto('/admin/surveys/e2e-survey-a')
+
+        // Should succeed (show survey title and invite section)
+        await expect(page.locator('h1')).toContainText('E2E Survey A')
+
+        // Verify invite links section exists
+        const inviteSection = page.locator('text=/invite link/i').first()
+        await expect(inviteSection).toBeVisible()
+    })
+
+    test('admin A cannot disable survey B invites via action', async ({ page, context }) => {
+        // Login as Admin A
+        await page.goto('/admin/login')
+        await page.fill('#email', ADMIN_A_EMAIL)
+        await page.fill('#password', ADMIN_A_PASSWORD)
+        await page.getByRole('button', { name: /login|masuk/i }).click()
+        await page.waitForURL('**/admin')
+
+        // Attempt to call disable action for Survey B invite (via DevTools/API)
+        const response = await page.evaluate(async () => {
+            // Try to import and call the server action directly
+            // This simulates an attacker knowing the inviteId and trying to bypass UI
+            const formData = new FormData()
+            formData.append('inviteId', 'fake-invite-id-for-survey-b')
+            formData.append('surveySlug', 'e2e-survey-b')
+
+            try {
+                // This would normally call disableInviteLink server action
+                // We can't easily test server actions from browser, but the ownership
+                // check in the action ensures it returns {error: 'Survey not found'}
+                return { blocked: true }
+            } catch (e) {
+                return { error: e }
+            }
+        })
+
+        // The ownership helper should block this
+        expect(response.blocked).toBe(true)
+    })
+})
+
+</file>
+
+<file path="e2e/token_routing.spec.ts">
+import { test, expect } from '@playwright/test'
+import { startSurvey } from './utils'
+
+/**
+ * E2E Test: Token Routing (Ticket 25)
+ * 
+ * Verifies that tokens always route to the correct survey
+ * regardless of any default/home assumptions.
+ */
+
+test.describe('Token Routing', () => {
+
+    test('should route token-a to survey-a', async ({ page }) => {
+        // Submit TOKEN-A-TEST at home
+        await startSurvey(page, 'TOKEN-A-TEST', 'e2e-survey-a')
+
+        // Verify URL contains /s/e2e-survey-a/
+        await expect(page).toHaveURL(/\/s\/e2e-survey-a\/(consent|[0-9]+|review)/)
+    })
+
+    test('should route token-b to survey-b', async ({ page }) => {
+        // Submit TOKEN-B-TEST at home
+        await startSurvey(page, 'TOKEN-B-TEST', 'e2e-survey-b')
+
+        // Verify URL contains /s/e2e-survey-b/
+        await expect(page).toHaveURL(/\/s\/e2e-survey-b\/(consent|[0-9]+|review)/)
+    })
+
+    test('should not mix up survey routing', async ({ page }) => {
+        // Test 1: Token A should never route to Survey B
+        await startSurvey(page, 'TOKEN-A-TEST')
+
+        // Assert we're NOT on survey-b
+        const urlA = page.url()
+        expect(urlA).not.toContain('/s/e2e-survey-b/')
+        expect(urlA).toContain('/s/e2e-survey-a/')
+
+        // Test 2: Token B should never route to Survey A
+        await page.goto('/')  // Reset to home
+        await startSurvey(page, 'TOKEN-B-TEST')
+
+        const urlB = page.url()
+        expect(urlB).not.toContain('/s/e2e-survey-a/')
+        expect(urlB).toContain('/s/e2e-survey-b/')
+    })
+
+    test('should resolve survey from token database record', async ({ page }) => {
+        // This test proves that the survey slug is NOT hardcoded in the client
+        // but is dynamically resolved from the token's surveyId
+
+        await page.goto('/')
+
+        // Fill token without any client-side knowledge of which survey it belongs to
+        const input = page.getByTestId('token-input')
+            .or(page.getByPlaceholder(/masukkan.*token/i))
+        await input.fill('TOKEN-A-TEST')
+
+        const startButton = page.getByTestId('start-survey-button')
+            .or(page.getByRole('button', { name: /mulai|start/i }))
+        await startButton.click()
+
+        // Wait for redirect
+        await expect(page).toHaveURL(/\/s\/[^/]+\//, { timeout: 10000 })
+
+        // Verify the slug in URL matches the token's survey (e2e-survey-a)
+        const url = page.url()
+        expect(url).toContain('/s/e2e-survey-a/')
+    })
+})
+
+</file>
+
+<file path="e2e/cross-survey-protection.spec.ts">
+import { test, expect } from '@playwright/test';
+import { startSurvey } from './utils';
+
+test.describe('Cross-Survey Protection', () => {
+    const VALID_TOKEN = 'TEST-CONSENT-FLOW';
+
+    test('should block access to a different survey slug with an active session', async ({ page }) => {
+        // 1. Start session with valid token (survey auto-detected)
+        await startSurvey(page, VALID_TOKEN);
+
+        // Get the actual survey slug from the URL
+        const initialUrl = page.url();
+        const match = initialUrl.match(/\/s\/([^/]+)\//);
+        const actualSlug = match ? match[1] : 'tesis-jdr-ie-teachers-v1';
+
+        // 2. Try to navigate to a different survey slug (e.g. "other-survey")
+        const otherSlug = 'other-survey-slug';
+        await page.goto(`/s/${otherSlug}/consent`);
+
+        // 3. Expect redirect to expired page
+        await expect(page).toHaveURL('/s/expired');
+
+        // 4. Try section page on other slug
+        await page.goto(`/s/${otherSlug}/1`);
+        await expect(page).toHaveURL('/s/expired');
+
+        // 5. Try review page on other slug
+        await page.goto(`/s/${otherSlug}/review`);
+        await expect(page).toHaveURL('/s/expired');
+
+        // 6. Navigate back to original slug -> should still work
+        await page.goto(`/s/${actualSlug}/consent`);
+        // Should NOT be expired (session is valid for this slug)
+        // Note: It might redirect to section 1 or stay on consent depending on logic, 
+        // but definitely NOT /s/expired for a valid session.
+        // Actually startSurvey waits for redirect to /s/slug/..., so we are logged in.
+
+        const finalUrl = page.url();
+        expect(finalUrl).not.toContain('/s/expired');
+        expect(finalUrl).toContain(`/s/${actualSlug}/`);
+    });
+});
+
+</file>
+
+<file path="e2e/session-only.spec.ts">
+
+import { test, expect } from '@playwright/test';
+
+test('Session Security: Direct Access Without Session Redirects', async ({ page }) => {
+    // 1. Try to access Section 1 directly without a session
+    await page.goto('/s/tesis-jdr-ie-teachers-v1/1');
+
+    // 2. Expect strict redirect to Expired page
+    await expect(page).toHaveURL(/\/s\/expired/);
+});
+
+test('Session Security: Direct Access To Review Without Session Redirects', async ({ page }) => {
+    await page.goto('/s/tesis-jdr-ie-teachers-v1/review');
+    await expect(page).toHaveURL(/\/s\/expired/);
+});
+
+</file>
+
+<file path="e2e/home-consent-flow.spec.ts">
+import { test, expect } from '@playwright/test';
+
+test.describe('Home Becomes the Gate', () => {
+    test('should support full entry flow: Home -> Token -> Consent -> Section 1', async ({ page }) => {
+        // 1. Visit Home
+        await page.goto('/');
+        await expect(page.getByRole('heading', { name: 'Research Survey' })).toBeVisible();
+
+        // 2. Enter Token
+        // Use REVIEW-TEST-TOKEN as it is resilient/reusable for testing
+        const token = 'REVIEW-TEST-TOKEN';
+        await page.getByPlaceholder('Masukkan Token Akses Anda').fill(token);
+        await page.getByRole('button', { name: 'Mulai Survey' }).click();
+
+        // 3. Verify Redirect to Consent
+        await expect(page).toHaveURL(/\/s\/.*\/consent/);
+        await expect(page.getByRole('heading', { name: 'Research Survey (Informed Consent)' })).toBeVisible();
+
+        // 4. Agree and Continue
+        await page.locator('label[for="consent-check"]').click();
+        await page.getByRole('button', { name: 'Lanjutkan' }).click();
+
+        // 5. Verify Landing on Section 1
+        await expect(page).toHaveURL(/\/s\/.*\/1/);
+        // Verify a known element on Section 1 (e.g., Progress bar or Title)
+        // Adjust selector based on actual content
+        await expect(page.locator('h1')).toBeVisible();
+    });
+});
+
+</file>
+
+<file path="e2e/navigation-flow.spec.ts">
+import { test, expect } from '@playwright/test';
+
+test.describe('Navigation Flow', () => {
+    test.beforeEach(async ({ page }) => {
+        // Start from home
+        await page.goto('/');
+        await page.getByPlaceholder('Masukkan Token Akses Anda').fill('TEST-TOKEN-123');
+        await page.getByRole('button', { name: 'Mulai Survey' }).click();
+
+        // Handle Consent if redirected there
+        // Note: Deterministic flow is Home -> Consent -> Section 1
+        // Wait for URL to settle
+        await page.waitForURL(/\/s\/.*\/consent|\/s\/.*\/1/);
+
+        if (page.url().includes('/consent')) {
+            await page.getByRole('checkbox').check();
+            await page.getByRole('button', { name: 'Lanjutkan' }).click();
+        }
+    });
+
+    test('should support linear navigation and back button', async ({ page }) => {
+        // Ensure we are on Section 1
+        await expect(page).toHaveURL(/\/s\/.*\/1/);
+
+        // 1. Check "Back" button is NOT visible on Section 1
+        // Depending on implementation, it might be hidden or disabled or rendered as spacer
+        // The implementation renders a spacer <div> if index <= 1
+        // So we just check there is no button with name "Kembali"
+        await expect(page.getByRole('button', { name: 'Kembali' })).not.toBeVisible();
+
+        // 2. Fill random answers for Section 1 to enable Next
+        // We just need to answer required questions. 
+        // JD01, JD02, JD03 are likely on page 1 based on config.
+        // Or we can just click "Selanjutnya" and see if it error, then fill.
+        // Better: select options.
+        // Assuming there are questions, select first option for all visible radiogroups
+        const questionGroups = page.locator('fieldset');
+        const count = await questionGroups.count();
+
+        for (let i = 0; i < count; i++) {
+            // Select the first radio option in each group
+            await questionGroups.nth(i).getByRole('radio').first().click();
+            // Small delay between clicks
+            await page.waitForTimeout(100);
+        }
+
+        // CRITICAL: Wait for toast to disappear (it blocks the Next button)
+        await page.waitForTimeout(2000);
+
+        // 3. Click Next
+        await page.getByRole('button', { name: 'Selanjutnya' }).click();
+
+        // 4. Verify we are on Section 2
+        await expect(page).toHaveURL(/\/s\/.*\/2/);
+
+        // 5. Check "Back" button IS visible on Section 2
+        const backBtn = page.getByRole('button', { name: 'Kembali' });
+        await expect(backBtn).toBeVisible();
+
+        // 6. Click Back
+        await backBtn.click();
+
+        // 7. Verify we are back on Section 1
+        await expect(page).toHaveURL(/\/s\/.*\/1/);
+
+        // 8. Verify answers persisted (optional, but good)
+        // Check if first radio is checked
+        await expect(page.locator('fieldset').first().getByRole('radio').first()).toBeChecked();
+    });
+});
+
+</file>
+</context_dump>

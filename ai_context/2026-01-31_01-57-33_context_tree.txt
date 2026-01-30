@@ -1,0 +1,225 @@
+<project_structure>
+.
+├── .env
+├── .env.example
+├── .github
+│   └── workflows
+│       └── ci.yml
+├── .gitignore
+├── README.md
+├── ai_context
+│   └── 2026-01-31_01-57-33_context_tree.txt
+├── components.json
+├── docs
+│   └── runbook.md
+├── dump.sh
+├── e2e
+│   ├── a11y-keyboard.spec.ts
+│   ├── admin-invite-isolation.spec.ts
+│   ├── admin-login-security.spec.ts
+│   ├── admin-ownership-isolation.spec.ts
+│   ├── admin_console.spec.ts
+│   ├── admin_isolation.spec.ts
+│   ├── admin_per_survey_operations.spec.ts
+│   ├── api_security.spec.ts
+│   ├── consent-flow.spec.ts
+│   ├── cross-survey-protection.spec.ts
+│   ├── expire-resume.spec.ts
+│   ├── global-setup.ts
+│   ├── home-consent-flow.spec.ts
+│   ├── invalid-session-redirect.spec.ts
+│   ├── invite-disable-expiry.spec.ts
+│   ├── invite-link-entry.spec.ts
+│   ├── invite-max-uses.spec.ts
+│   ├── invite-routes-to-correct-survey.spec.ts
+│   ├── navigation-flow.spec.ts
+│   ├── redirect-policy.spec.ts
+│   ├── review-navigation.spec.ts
+│   ├── review-session-only.spec.ts
+│   ├── session-only.spec.ts
+│   ├── survey_clean_url.spec.ts
+│   ├── survey_critical.spec.ts
+│   ├── survey_review.spec.ts
+│   ├── survey_submission.spec.ts
+│   ├── token_routing.spec.ts
+│   ├── unified-entry.spec.ts
+│   └── utils.ts
+├── eslint.config.mjs
+├── next-env.d.ts
+├── next.config.ts
+├── package-lock.json
+├── package.json
+├── playwright.config.ts
+├── postcss.config.mjs
+├── prisma
+│   ├── migrations
+│   │   ├── 20260122055036_init_v6
+│   │   │   └── migration.sql
+│   │   ├── 20260122083239_add_survey_session
+│   │   │   └── migration.sql
+│   │   ├── 20260123020518_add_session_response_id
+│   │   │   └── migration.sql
+│   │   ├── 20260123041725_add_audit_log
+│   │   │   └── migration.sql
+│   │   ├── 20260123065332_add_version_tracking
+│   │   │   └── migration.sql
+│   │   ├── 20260129012925_add_user_and_survey_ownership
+│   │   │   └── migration.sql
+│   │   ├── 20260129013300_enforce_survey_owner_not_null
+│   │   │   └── migration.sql
+│   │   ├── 20260130133710_add_survey_invite_model
+│   │   │   └── migration.sql
+│   │   └── migration_lock.toml
+│   ├── schema.prisma
+│   └── seed.ts
+├── public
+│   ├── file.svg
+│   ├── globe.svg
+│   ├── next.svg
+│   ├── vercel.svg
+│   └── window.svg
+├── scripts
+│   ├── check-legacy.ts
+│   ├── create_review_token.ts
+│   ├── create_test_token.ts
+│   ├── pilot_report.ts
+│   ├── pilot_simulate.ts
+│   ├── reset-token.ts
+│   ├── seed_response.ts
+│   ├── test-env-validation.ts
+│   ├── test-ip-normalization.ts
+│   ├── test-token-race.ts
+│   ├── test_cleanup.ts
+│   ├── test_csv_injection.ts
+│   ├── test_logging.ts
+│   ├── test_ratelimit_logic.ts
+│   ├── tokens_generate.ts
+│   ├── tokens_revoke.ts
+│   ├── tokens_stats.ts
+│   ├── verify-ownership.ts
+│   ├── verify-session-bound.sh
+│   ├── verify-session-redirect.sh
+│   └── verify-token-expire.ts
+├── src
+│   ├── app
+│   │   ├── actions
+│   │   │   ├── admin.ts
+│   │   │   └── survey.ts
+│   │   ├── admin
+│   │   │   ├── layout.tsx
+│   │   │   ├── login
+│   │   │   │   └── page.tsx
+│   │   │   ├── page.tsx
+│   │   │   └── surveys
+│   │   │       ├── [slug]
+│   │   │       │   └── page.tsx
+│   │   │       └── new
+│   │   │           └── page.tsx
+│   │   ├── api
+│   │   │   ├── admin
+│   │   │   │   └── data-quality
+│   │   │   │       └── route.ts
+│   │   │   ├── cron
+│   │   │   │   ├── backup
+│   │   │   │   │   └── route.ts
+│   │   │   │   └── cleanup
+│   │   │   │       └── route.ts
+│   │   │   ├── export
+│   │   │   │   └── route.ts
+│   │   │   └── export-scores
+│   │   │       └── route.ts
+│   │   ├── favicon.ico
+│   │   ├── globals.css
+│   │   ├── i
+│   │   │   └── [code]
+│   │   │       └── route.ts
+│   │   ├── layout.tsx
+│   │   ├── not-found.tsx
+│   │   ├── page.tsx
+│   │   └── s
+│   │       ├── [slug]
+│   │       │   ├── [sectionOrder]
+│   │       │   │   └── page.tsx
+│   │       │   ├── consent
+│   │       │   │   └── page.tsx
+│   │       │   ├── done
+│   │       │   │   └── page.tsx
+│   │       │   ├── error.tsx
+│   │       │   ├── page.tsx
+│   │       │   └── review
+│   │       │       └── page.tsx
+│   │       ├── expired
+│   │       │   └── page.tsx
+│   │       └── layout.tsx
+│   ├── components
+│   │   ├── admin
+│   │   │   ├── ExportButton.tsx
+│   │   │   ├── GenerateTokenForm.tsx
+│   │   │   ├── InviteCreateForm.tsx
+│   │   │   ├── InviteLinkCard.tsx
+│   │   │   ├── InviteLinksList.tsx
+│   │   │   └── RevokeTokenForm.tsx
+│   │   ├── layout
+│   │   ├── sections
+│   │   │   ├── about.tsx
+│   │   │   ├── hero.tsx
+│   │   │   └── timeline.tsx
+│   │   ├── survey
+│   │   │   ├── AppShell.tsx
+│   │   │   ├── ConsentForm.tsx
+│   │   │   ├── ConsentTextContent.tsx
+│   │   │   ├── InterruptionHandler.tsx
+│   │   │   ├── LikertScale.tsx
+│   │   │   ├── QuestionItem.tsx
+│   │   │   ├── ReviewPanel.tsx
+│   │   │   ├── SectionForm.tsx
+│   │   │   └── SurveyHeader.tsx
+│   │   ├── theme-provider.tsx
+│   │   └── ui
+│   │       ├── alert.tsx
+│   │       ├── badge.tsx
+│   │       ├── button.tsx
+│   │       ├── card.tsx
+│   │       ├── checkbox.tsx
+│   │       ├── dialog.tsx
+│   │       ├── input.tsx
+│   │       ├── label.tsx
+│   │       ├── progress.tsx
+│   │       ├── radio-group.tsx
+│   │       ├── scroll-area.tsx
+│   │       ├── separator.tsx
+│   │       ├── skeleton.tsx
+│   │       ├── sonner.tsx
+│   │       └── table.tsx
+│   ├── hooks
+│   │   ├── useOnlineStatus.ts
+│   │   └── useSurveyAutoSave.ts
+│   ├── lib
+│   │   ├── __tests__
+│   │   │   └── password.test.ts
+│   │   ├── admin-route.ts
+│   │   ├── admin-server.ts
+│   │   ├── admin-session.ts
+│   │   ├── csv.ts
+│   │   ├── data-quality.ts
+│   │   ├── env.ts
+│   │   ├── export-service.ts
+│   │   ├── hash.ts
+│   │   ├── instrument_config.ts
+│   │   ├── invite-ownership.ts
+│   │   ├── ip.ts
+│   │   ├── logger.ts
+│   │   ├── password.ts
+│   │   ├── prisma.ts
+│   │   ├── ratelimit.ts
+│   │   ├── storage.ts
+│   │   ├── survey-ownership.ts
+│   │   ├── survey-session-guard.ts
+│   │   ├── survey-sync.ts
+│   │   └── utils.ts
+│   └── middleware.ts
+├── tsconfig.json
+└── vercel.json
+
+52 directories, 169 files
+</project_structure>

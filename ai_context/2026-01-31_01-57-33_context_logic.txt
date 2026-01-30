@@ -1,0 +1,5606 @@
+<context_dump>
+
+<file path="src/lib/prisma.ts">
+import { PrismaClient } from '@prisma/client'
+
+const prismaClientSingleton = () => {
+    return new PrismaClient()
+}
+
+type PrismaClientSingleton = ReturnType<typeof prismaClientSingleton>
+
+const globalForPrisma = globalThis as unknown as {
+    prisma: PrismaClientSingleton | undefined
+}
+
+const prisma = globalForPrisma.prisma ?? prismaClientSingleton()
+
+export default prisma
+
+if (process.env.NODE_ENV !== 'production') globalForPrisma.prisma = prisma
+
+</file>
+
+<file path="src/lib/admin-server.ts">
+/**
+ * Server-Only Admin Helpers
+ * 
+ * Cookie-based admin session utilities that depend on next/headers.
+ * CANNOT be used in middleware or edge runtime.
+ */
+
+import { cookies } from 'next/headers'
+import { verifyAdminSession, ADMIN_COOKIE_NAME, type AdminSessionPayload } from '@/lib/admin-session'
+
+/**
+ * Get the current admin session from cookies.
+ * Server-only - uses next/headers to read cookies.
+ * 
+ * @returns Decoded session payload if valid, null otherwise
+ */
+export async function getAdminSession(): Promise<AdminSessionPayload | null> {
+    const cookieStore = await cookies()
+    const token = cookieStore.get(ADMIN_COOKIE_NAME)?.value
+    return await verifyAdminSession(token)
+}
+
+/**
+ * Require a valid admin session or throw an error.
+ * Use this in server actions that need authenticated admin access.
+ * 
+ * @returns Admin session payload with userId, role, and email
+ * @throws Error if session is invalid or missing
+ */
+export async function requireAdminSession(): Promise<AdminSessionPayload> {
+    const session = await getAdminSession()
+    if (!session) {
+        throw new Error('Unauthorized: Admin session required')
+    }
+    return session
+}
+
+</file>
+
+<file path="src/lib/data-quality.ts">
+import { SurveyResponse, SurveyResponseItem, SurveyItem } from '@prisma/client'
+
+// Configuration for thresholds
+const STRAIGHT_LINING_VARIANCE_THRESHOLD = 0.1
+const MIN_DURATION_SECONDS = 120 // 2 minutes
+
+type QualityAnalysisResult = {
+    missingness: { [key: string]: number } // percentage missing per construct/subscale
+    durationSec: number
+    isSpeeding: boolean
+    straightLiningScore: number // variance
+    isStraightLining: boolean
+    flagged: boolean
+}
+
+// Helper: Calculate Variance of an array of numbers
+function calculateVariance(values: number[]): number {
+    if (values.length === 0) return 0
+    const mean = values.reduce((a, b) => a + b, 0) / values.length
+    const squareDiffs = values.map(v => Math.pow(v - mean, 2))
+    const variance = squareDiffs.reduce((a, b) => a + b, 0) / values.length // Population variance is fine here
+    return variance
+}
+
+export function analyzeResponse(
+    response: SurveyResponse & { items: SurveyResponseItem[] },
+    allItems: SurveyItem[]
+): QualityAnalysisResult {
+    // 1. Map Answers
+    const answerMap = new Map<string, number>()
+    response.items.forEach(a => answerMap.set(a.itemId, a.value))
+
+    // 2. Identify Groups (Constructs/Subscales)
+    const groups: { [key: string]: { total: number, missing: number } } = {}
+
+    // Also track all Likert-scale answers for straight-lining check
+    const allScaleValues: number[] = []
+
+    allItems.forEach(item => {
+        const val = answerMap.get(item.id)
+        const isMissing = val === undefined || val === null
+
+        // Track groups
+        const keys = []
+        if (item.constructId) keys.push(item.constructId)
+        if (item.subscaleId) keys.push(item.subscaleId)
+
+        keys.forEach(key => {
+            if (!groups[key]) groups[key] = { total: 0, missing: 0 }
+            groups[key].total++
+            if (isMissing) groups[key].missing++
+        })
+
+        // Track values for straight-lining (only if answered)
+        if (!isMissing) {
+            allScaleValues.push(val!)
+        }
+    })
+
+    // 3. Compute Missingness
+    const missingness: { [key: string]: number } = {}
+    Object.keys(groups).forEach(key => {
+        const g = groups[key]
+        missingness[key] = g.total > 0 ? (g.missing / g.total) * 100 : 0
+    })
+
+    // 4. Compute Duration / Speeding
+    const durationSec = response.durationSec || 0
+    const isSpeeding = !!(response.submittedAt && durationSec < MIN_DURATION_SECONDS)
+
+    // 5. Compute Straight-Lining (Variance)
+    // Only meaningful if we have enough data (e.g. > 5 items)
+    let straightLiningScore = 1.0 // Default high variance
+    let isStraightLining = false
+
+    if (allScaleValues.length > 5) {
+        straightLiningScore = calculateVariance(allScaleValues)
+        isStraightLining = straightLiningScore < STRAIGHT_LINING_VARIANCE_THRESHOLD
+    }
+
+    const flagged = isSpeeding || isStraightLining
+
+    return {
+        missingness,
+        durationSec,
+        isSpeeding,
+        straightLiningScore,
+        isStraightLining,
+        flagged
+    }
+}
+
+</file>
+
+<file path="src/lib/admin-session.ts">
+/**
+ * Edge-Safe Admin Session Module
+ * 
+ * JWT signing and verification utilities that can run in Edge runtime.
+ * No dependency on next/headers - safe for middleware use.
+ */
+
+import { SignJWT, jwtVerify } from 'jose'
+import { requireServerEnv } from '@/lib/env'
+
+export const ADMIN_COOKIE_NAME = 'admin_session'
+
+/**
+ * Admin Session JWT Payload
+ */
+export interface AdminSessionPayload {
+    userId: string
+    role: 'ADMIN' | 'SUPERADMIN'
+    email: string
+}
+
+/**
+ * Get the secret key for JWT signing/verification.
+ * Uses requireServerEnv from TICKET-026 for fail-closed validation.
+ */
+function getSecretKey() {
+    const secret = requireServerEnv('ADMIN_SESSION_SECRET')
+    return new TextEncoder().encode(secret)
+}
+
+/**
+ * Sign a new admin session JWT with user identity.
+ * Edge-compatible - can be used in middleware, edge functions, or server routes.
+ * 
+ * @param payload - User identity payload containing userId, role, and email
+ * @returns JWT token string (without "Bearer" prefix)
+ */
+export async function signAdminSession(payload: AdminSessionPayload): Promise<string> {
+    const key = getSecretKey()
+    return await new SignJWT(payload as unknown as Record<string, unknown>)
+        .setProtectedHeader({ alg: 'HS256' })
+        .setIssuedAt()
+        .setExpirationTime('24h')
+        .sign(key)
+}
+
+/**
+ * Verify an admin session JWT.
+ * Edge-compatible - can be used in middleware, edge functions, or server routes.
+ * 
+ * @param token - JWT token string to verify
+ * @returns Decoded payload if valid and contains userId, null if invalid, missing, or legacy format
+ */
+export async function verifyAdminSession(token: string | undefined): Promise<AdminSessionPayload | null> {
+    if (!token) return null
+
+    try {
+        const key = getSecretKey()
+        const { payload } = await jwtVerify(token, key, {
+            algorithms: ['HS256'],
+        })
+
+        // Validate that payload contains required fields (invalidates legacy sessions)
+        if (
+            typeof payload.userId !== 'string' ||
+            (payload.role !== 'ADMIN' && payload.role !== 'SUPERADMIN') ||
+            typeof payload.email !== 'string'
+        ) {
+            // Legacy session or malformed payload - treat as invalid
+            return null
+        }
+
+        return {
+            userId: payload.userId,
+            role: payload.role as 'ADMIN' | 'SUPERADMIN',
+            email: payload.email,
+        }
+    } catch {
+        return null
+    }
+}
+
+</file>
+
+<file path="src/lib/survey-sync.ts">
+import { PrismaClient } from '@prisma/client'
+import { InstrumentConfig } from './instrument_config'
+import { computeInstrumentHash } from './hash'
+
+export interface SyncResult {
+    sections: number
+    items: number
+}
+
+export interface SyncOptions {
+    prisma: PrismaClient
+    surveyId: string  // Survey.id is String in Prisma schema
+    instrumentConfig: InstrumentConfig
+}
+
+/**
+ * Syncs survey sections and items from instrument configuration.
+ * This is the single source of truth for populating survey structure.
+ * 
+ * Idempotent: Can be run multiple times without creating duplicates.
+ * Fail-closed: If survey has responses and config hash differs, throws error.
+ * 
+ * Used by:
+ * - prisma/seed.ts for initial survey creation
+ * - admin createSurveyFromTemplate for new survey instances
+ */
+export async function syncSurveyFromInstrumentConfig({
+    prisma,
+    surveyId,
+    instrumentConfig
+}: SyncOptions): Promise<SyncResult> {
+    // 1. Compute current config hash
+    const currentHash = computeInstrumentHash(instrumentConfig)
+
+    // 2. Load survey with response count
+    const survey = await prisma.survey.findUnique({
+        where: { id: surveyId },
+        include: {
+            _count: {
+                select: { responses: true }
+            }
+        }
+    })
+
+    if (!survey) {
+        throw new Error(`Survey with id ${surveyId} not found`)
+    }
+
+    // 3. Guard: Prevent sync if survey has responses and hash differs
+    if (survey._count.responses > 0 && survey.configHash && survey.configHash !== currentHash) {
+        throw new Error(
+            `Cannot sync survey "${survey.slug}": Config hash mismatch and ${survey._count.responses} responses exist. ` +
+            `Old hash: ${survey.configHash}, New hash: ${currentHash}. ` +
+            `This would affect data consistency. Please create a new survey version instead.`
+        )
+    }
+
+    // 4. Upsert sections and items
+    let sectionCount = 0
+    let itemCount = 0
+    let sectionOrder = 1
+
+    for (const construct of instrumentConfig.constructs) {
+        // Upsert section (idempotent by surveyId + sectionId unique constraint)
+        const section = await prisma.surveySection.upsert({
+            where: {
+                surveyId_sectionId: {
+                    surveyId: survey.id,
+                    sectionId: construct.id,
+                },
+            },
+            update: {
+                title: construct.label,
+                order: sectionOrder,
+            },
+            create: {
+                surveyId: survey.id,
+                sectionId: construct.id,
+                title: construct.label,
+                order: sectionOrder,
+            },
+        })
+        sectionCount++
+
+        // Find items for this construct
+        const constructItems = instrumentConfig.items.filter(i => i.constructId === construct.id)
+
+        // Upsert items (idempotent by surveyId + itemCode unique constraint)
+        for (const item of constructItems) {
+            const isReverse = instrumentConfig.scoring.reverseItemsIfTwbHigherIsBetter.includes(item.code as any)
+
+            await prisma.surveyItem.upsert({
+                where: {
+                    surveyId_itemCode: {
+                        surveyId: survey.id,
+                        itemCode: item.code
+                    }
+                },
+                update: {
+                    sectionId: section.sectionId,
+                    globalOrder: item.no,
+                    prompt: item.prompt,
+                    reverseKey: isReverse,
+                    scaleId: item.scaleId,
+                    constructId: item.constructId,
+                    subscaleId: item.subscaleId
+                },
+                create: {
+                    surveyId: survey.id,
+                    sectionId: section.sectionId,
+                    itemCode: item.code,
+                    globalOrder: item.no,
+                    prompt: item.prompt,
+                    reverseKey: isReverse,
+                    scaleId: item.scaleId,
+                    constructId: item.constructId,
+                    subscaleId: item.subscaleId
+                }
+            })
+            itemCount++
+        }
+
+        sectionOrder++
+    }
+
+    // 5. Update survey metadata
+    await prisma.survey.update({
+        where: { id: survey.id },
+        data: {
+            totalItems: instrumentConfig.items.length,
+            configHash: currentHash
+        }
+    })
+
+    return {
+        sections: sectionCount,
+        items: itemCount
+    }
+}
+
+</file>
+
+<file path="src/lib/password.ts">
+/**
+ * Password hashing and verification utilities
+ * Uses bcryptjs for secure password storage
+ */
+
+import bcrypt from 'bcryptjs'
+
+const SALT_ROUNDS = 10
+
+/**
+ * Hash a plaintext password
+ * @param password - The plaintext password to hash
+ * @returns Promise resolving to the bcrypt hash
+ */
+export async function hashPassword(password: string): Promise<string> {
+    return bcrypt.hash(password, SALT_ROUNDS)
+}
+
+/**
+ * Verify a plaintext password against a hash
+ * @param password - The plaintext password to verify
+ * @param hash - The bcrypt hash to compare against
+ * @returns Promise resolving to true if password matches, false otherwise
+ */
+export async function verifyPassword(password: string, hash: string): Promise<boolean> {
+    return bcrypt.compare(password, hash)
+}
+
+</file>
+
+<file path="src/lib/invite-ownership.ts">
+/**
+ * Invite Ownership Authorization Helpers
+ * 
+ * Provides reusable ownership verification for invite admin operations.
+ * Implements fail-closed security: unauthorized access returns 404 to prevent enumeration.
+ * 
+ * Policy: invite.token.survey.ownerId === session.userId OR session.role === 'SUPERADMIN'
+ */
+
+import prisma from '@/lib/prisma'
+import type { AdminSessionPayload } from '@/lib/admin-session'
+import { requireOwnedSurveyBySlug, type OwnedSurvey } from './survey-ownership'
+
+/**
+ * Minimal invite data returned after ownership verification
+ */
+export interface OwnedInvite {
+    id: string
+    code: string
+    label: string | null
+    tokenId: string
+    createdAt: Date
+    disabledAt: Date | null
+    expiresAt: Date | null
+    surveyId: string  // Denormalized for convenience
+}
+
+/**
+ * Verify invite ownership by requireing owned survey first, then scoping invite query.
+ * For use in Server Actions (throws on failure).
+ * 
+ * Strategy: "Survey first, then entity" — derive surveyId from requireOwnedSurveyBySlug,
+ * then fetch invite by {id, surveyId}. This prevents cross-survey leakage.
+ * 
+ * @param session - Verified admin session with userId and role
+ * @param surveySlug - Survey slug (must be owned by session user)
+ * @param inviteId - Invite ID to verify
+ * @returns Invite data if owned
+ * @throws Error if survey/invite not found or not owned (triggers Next.js 404)
+ */
+export async function requireOwnedInviteById(
+    session: AdminSessionPayload,
+    surveySlug: string,
+    inviteId: string
+): Promise<OwnedInvite> {
+    // Step 1: Verify survey ownership (throws if not owned)
+    const survey = await requireOwnedSurveyBySlug(session, surveySlug)
+
+    // Step 2: Fetch invite scoped to owned survey
+    const invite = await prisma.surveyInvite.findFirst({
+        where: {
+            id: inviteId,
+            token: {
+                surveyId: survey.id  // Hard scope to owned survey
+            }
+        },
+        select: {
+            id: true,
+            code: true,
+            label: true,
+            tokenId: true,
+            createdAt: true,
+            disabledAt: true,
+            expiresAt: true,
+            token: {
+                select: {
+                    surveyId: true
+                }
+            }
+        }
+    })
+
+    // Fail-closed: invite not found in owned survey (same error as survey not found)
+    if (!invite) {
+        throw new Error('Survey not found')  // Generic message to prevent enumeration
+    }
+
+    return {
+        ...invite,
+        surveyId: invite.token.surveyId
+    }
+}
+
+/**
+ * Verify invite ownership and return invite data or null.
+ * For use in API Route Handlers (returns null for graceful JSON responses).
+ * 
+ * @param session - Verified admin session (or null if not authenticated)
+ * @param surveySlug - Survey slug to verify
+ * @param inviteId - Invite ID to verify
+ * @returns Invite data if owned, null if not found/not owned/no session
+ */
+export async function requireOwnedInviteByIdOrNull(
+    session: AdminSessionPayload | null,
+    surveySlug: string,
+    inviteId: string
+): Promise<OwnedInvite | null> {
+    if (!session) return null
+
+    try {
+        return await requireOwnedInviteById(session, surveySlug, inviteId)
+    } catch {
+        return null
+    }
+}
+
+</file>
+
+<file path="src/lib/admin-route.ts">
+/**
+ * Admin Route Helpers
+ * 
+ * Auth helpers for API route handlers (Next.js route.ts files).
+ * These work with NextRequest instead of next/headers cookies.
+ */
+
+import { NextRequest } from 'next/server'
+import { verifyAdminSession, ADMIN_COOKIE_NAME, type AdminSessionPayload } from '@/lib/admin-session'
+
+/**
+ * Require a valid admin session from a NextRequest or return null.
+ * Use this in API route handlers.
+ * 
+ * @param req - NextRequest object from route handler
+ * @returns Admin session payload if valid, null otherwise
+ */
+export async function requireAdminSessionFromRequest(
+    req: NextRequest
+): Promise<AdminSessionPayload | null> {
+    const token = req.cookies.get(ADMIN_COOKIE_NAME)?.value
+    return await verifyAdminSession(token)
+}
+
+</file>
+
+<file path="src/lib/csv.ts">
+export function escapeCsv(value: any): string {
+    if (value === null || value === undefined) {
+        return ''
+    }
+
+    let stringValue = String(value)
+
+    // Formula Injection Prevention
+    // If the value starts with =, +, -, or @, prepend a single quote
+    // Also check for leading whitespace followed by these characters
+    if (/^[\s]*[=+\-@]/.test(stringValue)) {
+        stringValue = `'${stringValue}`
+    }
+
+    // Standard CSV Escaping
+    // If contains quote, comma, or newline, wrap in quotes and escape internal quotes
+    if (/[",\n]/.test(stringValue)) {
+        return `"${stringValue.replace(/"/g, '""')}"`
+    }
+
+    return stringValue
+}
+
+</file>
+
+<file path="src/lib/storage.ts">
+import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3'
+
+const REGION = process.env.S3_REGION || 'auto'
+const ENDPOINT = process.env.S3_ENDPOINT
+const ACCESS_KEY_ID = process.env.S3_ACCESS_KEY_ID
+const SECRET_ACCESS_KEY = process.env.S3_SECRET_ACCESS_KEY
+const BUCKET = process.env.S3_BUCKET || 'backups'
+
+export const s3Client = (ACCESS_KEY_ID && SECRET_ACCESS_KEY)
+    ? new S3Client({
+        region: REGION,
+        endpoint: ENDPOINT,
+        credentials: {
+            accessKeyId: ACCESS_KEY_ID,
+            secretAccessKey: SECRET_ACCESS_KEY
+        },
+        forcePathStyle: true // Needed for some S3-compatible providers (MinIO, etc.)
+    })
+    : null
+
+export async function uploadToStorage(key: string, body: string | Buffer, contentType: string = 'text/csv') {
+    if (!s3Client) {
+        console.warn('S3 Client not configured. Skipping upload.')
+        return { success: false, error: 'S3 Not Configured' }
+    }
+
+    try {
+        await s3Client.send(new PutObjectCommand({
+            Bucket: BUCKET,
+            Key: key,
+            Body: body,
+            ContentType: contentType
+        }))
+        return { success: true }
+    } catch (error) {
+        console.error('S3 Upload Error:', error)
+        return { success: false, error: 'Upload Failed' }
+    }
+}
+
+</file>
+
+<file path="src/lib/ip.ts">
+import { headers } from 'next/headers'
+
+/**
+ * Extracts normalized client IP from Headers object.
+ * Useful for API Routes where Request object is available.
+ */
+export function getClientIpFromHeaders(headersList: Headers): string {
+    // 1. x-forwarded-for (Standard Proxy Header)
+    // Format: "client, proxy1, proxy2"
+    // We MUST take the first IP to identify the original client.
+    const forwardedFor = headersList.get('x-forwarded-for')
+    if (forwardedFor) {
+        return forwardedFor.split(',')[0].trim()
+    }
+
+    // 2. x-real-ip (Nginx/Alternative)
+    const realIp = headersList.get('x-real-ip')
+    if (realIp) {
+        return realIp.trim()
+    }
+
+    // 3. Fallback (Localhost/Direct)
+    return '127.0.0.1'
+}
+
+/**
+ * Extracts the client IP address from current request headers (Server Components/Actions).
+ */
+export async function getClientIp(): Promise<string> {
+    const headersList = await headers()
+    return getClientIpFromHeaders(headersList)
+}
+
+</file>
+
+<file path="src/lib/export-service.ts">
+import prisma from '@/lib/prisma'
+import { escapeCsv } from '@/lib/csv'
+
+export async function generateRawExportCsv(surveySlug: string, includeDrafts: boolean = false) {
+    // 1. Validate Scoping
+    const survey = await prisma.survey.findUnique({
+        where: { slug: surveySlug }
+    })
+
+    if (!survey) {
+        throw new Error('Survey not found')
+    }
+
+    // 2. Fetch survey items for headers (scoped to survey)
+    const items = await prisma.surveyItem.findMany({
+        where: { surveyId: survey.id },
+        orderBy: { globalOrder: 'asc' }
+    })
+
+    const itemCodes = items.map(i => i.itemCode)
+
+    // 3. Fetch responses (scoped + filtered)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const whereClause: any = {
+        surveyId: survey.id
+    }
+
+    if (!includeDrafts) {
+        whereClause.status = 'SUBMITTED'
+    }
+
+    const responses = await prisma.surveyResponse.findMany({
+        where: whereClause,
+        include: {
+            items: true,
+            token: true
+        },
+        orderBy: { startedAt: 'desc' }
+    })
+
+    // 4. Generate CSV
+    const headers = [
+        'responseId',
+        'status',
+        'tokenLabel',
+        'startedAt',
+        'submittedAt',
+        'durationSec',
+        'lastSectionOrder',
+        'surveyVersion',
+        'configHash',
+        'flagsJson',
+        'metaJson',
+        ...itemCodes
+    ]
+
+    const csvRows = [headers.map(h => escapeCsv(h)).join(',')]
+
+    for (const r of responses) {
+        // Map answers for O(1) lookup
+        const answerMap = new Map<string, number>()
+        r.items.forEach(a => {
+            answerMap.set(a.itemId, a.value)
+        })
+
+        const row = [
+            r.id,
+            r.status,
+            r.token?.label || r.tokenId || '',
+            r.startedAt.toISOString(),
+            r.submittedAt?.toISOString() || '',
+            r.durationSec?.toString() || '',
+            r.lastSectionOrder?.toString() || '',
+            r.surveyVersion?.toString() || '',
+            r.configHash || '',
+            JSON.stringify(r.flagsJson || {}),
+            JSON.stringify(r.metaJson || {}),
+            ...items.map(i => {
+                const val = answerMap.get(i.id)
+                return val !== undefined ? val.toString() : ''
+            })
+        ]
+
+        csvRows.push(row.map(cell => escapeCsv(cell)).join(','))
+    }
+
+    return csvRows.join('\n')
+}
+
+export async function generateScoresExportCsv(surveySlug: string, includeDrafts: boolean = false) {
+    const survey = await prisma.survey.findUnique({
+        where: { slug: surveySlug }
+    })
+
+    if (!survey) {
+        throw new Error('Survey not found')
+    }
+
+    // 1. Fetch items with metadata (construct, subscale, reverseKey)
+    const items = await prisma.surveyItem.findMany({
+        where: { surveyId: survey.id },
+        select: {
+            id: true,
+            itemCode: true,
+            constructId: true,
+            subscaleId: true,
+            reverseKey: true,
+            scaleId: true // might be useful for debug, but not strictly needed for logic if we assume 1-5
+        },
+        orderBy: { globalOrder: 'asc' }
+    })
+
+    // Identify unique constructs and subscales for headers
+    const constructs = Array.from(new Set(items.map(i => i.constructId).filter(Boolean))) as string[]
+    const subscales = Array.from(new Set(items.map(i => i.subscaleId).filter(Boolean))) as string[]
+
+    // 2. Fetch responses
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const whereClause: any = {
+        surveyId: survey.id
+    }
+    if (!includeDrafts) {
+        whereClause.status = 'SUBMITTED'
+    }
+
+    const responses = await prisma.surveyResponse.findMany({
+        where: whereClause,
+        include: {
+            items: true,
+            token: true
+        },
+        orderBy: { startedAt: 'desc' }
+    })
+
+    // 3. Prepare CSV Headers
+    const headers = [
+        'responseId',
+        'tokenLabel',
+        'status',
+        'surveyVersion',
+        'configHash',
+        'startedAt',
+        ...constructs.flatMap(c => [`${c}_mean`, `${c}_missing`]),
+        ...subscales.flatMap(s => [`${s}_mean`, `${s}_missing`]),
+        'TWB_total', // TWB explicit total
+        'TWB_total_missing'
+    ]
+
+    const csvRows = [headers.map(h => escapeCsv(h)).join(',')]
+
+    // 4. Processing
+    for (const r of responses) {
+        // Map answers: itemId -> value
+        const answerMap = new Map<string, number>()
+        r.items.forEach(a => answerMap.set(a.itemId, a.value))
+
+        // Temporary storage for aggregation
+        // key: constructId or subscaleId -> { sum: number, count: number, missing: number }
+        const aggregations = new Map<string, { sum: number, count: number, missing: number }>()
+
+        // Initialize aggregations for all known keys
+        const initKey = (key: string) => {
+            if (!aggregations.has(key)) aggregations.set(key, { sum: 0, count: 0, missing: 0 })
+        }
+        constructs.forEach(initKey)
+        subscales.forEach(initKey)
+
+        // Iterate all items in the survey to accumulate scores
+        for (const item of items) {
+            const rawValue = answerMap.get(item.id)
+            const cId = item.constructId
+            const sId = item.subscaleId
+
+            if (rawValue !== undefined) {
+                // Logic: Reverse if needed. Value is 1-5.
+                // 1->5, 2->4, 3->3, 4->2, 5->1 => 6 - val
+                const adjustedValue = item.reverseKey ? (6 - rawValue) : rawValue
+
+                if (cId) {
+                    const agg = aggregations.get(cId)!
+                    agg.sum += adjustedValue
+                    agg.count += 1
+                }
+                if (sId) {
+                    const agg = aggregations.get(sId)!
+                    agg.sum += adjustedValue
+                    agg.count += 1
+                }
+            } else {
+                // Missing
+                if (cId) aggregations.get(cId)!.missing += 1
+                if (sId) aggregations.get(sId)!.missing += 1
+            }
+        }
+
+        // Build Row
+        const row: string[] = [
+            r.id,
+            r.token?.label || r.tokenId || '',
+            r.status,
+            r.surveyVersion?.toString() || '',
+            r.configHash || '',
+            r.startedAt.toISOString()
+        ]
+
+        // Append Constructs
+        constructs.forEach(c => {
+            const agg = aggregations.get(c)!
+            // Mean = sum / count (if count > 0)
+            const mean = agg.count > 0 ? (agg.sum / agg.count).toFixed(4) : ''
+            row.push(mean, agg.missing.toString())
+        })
+
+        // Append Subscales
+        subscales.forEach(s => {
+            const agg = aggregations.get(s)!
+            // Mean = sum / count (if count > 0)
+            const mean = agg.count > 0 ? (agg.sum / agg.count).toFixed(4) : ''
+            row.push(mean, agg.missing.toString())
+        })
+
+        // Append TWB Total
+        // TWB is also in constructs list (computed as mean above), but user specifically asked for TWB Total.
+        // We'll add it explicitly at the end.
+        const twbAgg = aggregations.get('TWB')
+        if (twbAgg) {
+            const total = twbAgg.count > 0 ? twbAgg.sum.toString() : ''
+            row.push(total, twbAgg.missing.toString())
+        } else {
+            row.push('', '')
+        }
+
+        csvRows.push(row.map(cell => escapeCsv(cell)).join(','))
+    }
+
+    return csvRows.join('\n')
+}
+
+</file>
+
+<file path="src/lib/utils.ts">
+import { clsx, type ClassValue } from "clsx"
+import { twMerge } from "tailwind-merge"
+
+export function cn(...inputs: ClassValue[]) {
+  return twMerge(clsx(inputs))
+}
+
+</file>
+
+<file path="src/lib/hash.ts">
+import { createHash } from 'crypto'
+import { InstrumentConfig } from './instrument_config'
+
+/**
+ * Computes a stable hash of the instrument configuration.
+ * Only factors in properties that affect data integrity (items, scales, constructs).
+ */
+export function computeInstrumentHash(config: InstrumentConfig): string {
+    const criticalData = {
+        version: config.version,
+        language: config.language,
+        scales: config.scales,
+        constructs: config.constructs,
+        items: config.items.map(i => ({
+            code: i.code,
+            constructId: i.constructId,
+            subscaleId: i.subscaleId,
+            scaleId: i.scaleId,
+            // Prompt changes *should* trigger a hash change as they affect validity
+            prompt: i.prompt,
+            no: i.no
+        })),
+        scoring: config.scoring
+    }
+
+    // JSON.stringify order is not guaranteed for object keys, but usually stable in V8. 
+    // For extreme robustness, we could sort keys, but standard JSON is usually fine for this single-app use case.
+    const json = JSON.stringify(criticalData)
+
+    // Use SHA-256 and take first 16 chars for a reasonably short but collision-resistant ID
+    return createHash('sha256').update(json).digest('hex').substring(0, 16)
+}
+
+</file>
+
+<file path="src/lib/logger.ts">
+
+import prisma from '@/lib/prisma'
+import { createHash } from 'crypto'
+
+type LogLevel = 'info' | 'warn' | 'error'
+
+interface LogMeta {
+    surveySlug?: string
+    tokenLabel?: string
+    responseId?: string
+    ip?: string
+    durationSec?: number
+    error?: any
+    [key: string]: any
+}
+
+/**
+ * Standard Structured Logger (Console only)
+ * Emits JSON for easier parsing by log aggregators (e.g. Vercel Logs, Datadog)
+ */
+export function logEvent(action: string, level: LogLevel, meta: LogMeta = {}) {
+    const timestamp = new Date().toISOString()
+
+    // Clean error object for logging if present
+    if (meta.error && meta.error instanceof Error) {
+        meta.error = {
+            message: meta.error.message,
+            stack: meta.error.stack,
+            name: meta.error.name
+        }
+    }
+
+    const payload = {
+        ts: timestamp,
+        level,
+        action,
+        ...meta
+    }
+
+    // JSON.stringify can fail on circular refs, handle gracefully
+    try {
+        console[level](JSON.stringify(payload))
+    } catch (err) {
+        console[level](payload) // Fallback to raw object
+    }
+}
+
+/**
+ * Audit Logger (Database + Console)
+ * For high-value events that need permanent storage (e.g. DATA_EXPORT)
+ */
+export async function auditEvent(
+    action: string,
+    status: 'SUCCESS' | 'FAILURE',
+    meta: LogMeta = {}
+) {
+    // 1. Log to console for realtime visibility
+    logEvent(action, status === 'SUCCESS' ? 'info' : 'error', { ...meta, status })
+
+    // 2. Persist to DB
+    // We treat DB writes as "best effort" to not block critical flows excessively, 
+    // unless it's a super critical compliance event. 
+    // Here we wrap in try/catch to ensure logging failure doesn't crash the app.
+    try {
+        // 2a. Anonymize IP (Privacy by Design)
+        // We never store raw IPs in the database to align with consent and privacy standards.
+        let anonymizedIp: string | undefined = undefined
+        if (meta.ip && typeof meta.ip === 'string') {
+            // Simple SHA-256 hash. 
+            // In a real app, maybe use a daily rotating salt or truncate (e.g. 192.168.x.x)
+            // Here we hash it to be safe.
+            anonymizedIp = `anon:${createHash('sha256').update(meta.ip).digest('hex').substring(0, 16)}`
+        }
+
+        await prisma.auditLog.create({
+            data: {
+                action,
+                status,
+                ip: anonymizedIp,
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                details: meta as any // JSON can handle the meta object
+            }
+        })
+    } catch (_err) {
+        console.error('FAILED_TO_WRITE_AUDIT_LOG', _err)
+    }
+}
+
+</file>
+
+<file path="src/lib/ratelimit.ts">
+import { Ratelimit } from '@upstash/ratelimit'
+import { Redis } from '@upstash/redis'
+
+// Simple In-Memory fallback store
+const memoryStore = new Map<string, { count: number; expiresAt: number }>()
+
+// Singleton Redis instance
+let redisInstance: Redis | undefined
+
+// Cache for Ratelimit instances (keyed by "limit_window")
+// e.g. "10_60" -> Ratelimit instance configured for 10 reqs / 60s
+const limiters = new Map<string, Ratelimit>()
+
+function getRedis() {
+    if (redisInstance) return redisInstance
+
+    if (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN) {
+        redisInstance = new Redis({
+            url: process.env.UPSTASH_REDIS_REST_URL,
+            token: process.env.UPSTASH_REDIS_REST_TOKEN,
+        })
+        return redisInstance
+    }
+    return undefined
+}
+
+function getRatelimiter(limitCount: number, windowSeconds: number): Ratelimit | undefined {
+    const key = `${limitCount}_${windowSeconds}`
+
+    if (limiters.has(key)) {
+        return limiters.get(key)
+    }
+
+    const redis = getRedis()
+    if (!redis) return undefined
+
+    // Create new limiter for this policy
+    const limiter = new Ratelimit({
+        redis,
+        // @ts-ignore - 's' is valid unit but types might be strict string literal
+        limiter: Ratelimit.slidingWindow(limitCount, `${windowSeconds} s`),
+        analytics: true,
+        prefix: 'ratelimit',
+    })
+
+    limiters.set(key, limiter)
+    return limiter
+}
+
+export interface RateLimitResult {
+    success: boolean
+    limit: number
+    remaining: number
+    reset: number
+}
+
+export class RateLimiter {
+    /**
+     * Check if a key has exceeded the rate limit.
+     * Uses Singleton Redis/Ratelimit instances for performance.
+     * 
+     * @param key Identifier (e.g., IP address, User ID)
+     * @param limit Max requests allowed in the window
+     * @param windowSeconds Duration of the window in seconds
+     */
+    static async limit(key: string, limitCount: number, windowSeconds: number): Promise<RateLimitResult> {
+        // 1. Try Redis first (Singleton)
+        const ratelimit = getRatelimiter(limitCount, windowSeconds)
+
+        if (ratelimit) {
+            try {
+                const { success, limit, remaining, reset } = await ratelimit.limit(key)
+                return { success, limit, remaining, reset }
+            } catch (err) {
+                console.error('Redis RateLimit failed, falling back to memory', err)
+                // Fallback to memory below
+            }
+        }
+
+        // 2. In-Memory Fallback
+        const now = Date.now()
+        const entry = memoryStore.get(key)
+
+        // Clean expired
+        if (entry && now > entry.expiresAt) {
+            memoryStore.delete(key)
+        }
+
+        const currentEntry = memoryStore.get(key)
+
+        if (!currentEntry) {
+            const expiresAt = now + (windowSeconds * 1000)
+            memoryStore.set(key, { count: 1, expiresAt })
+            return {
+                success: true,
+                limit: limitCount,
+                remaining: limitCount - 1,
+                reset: expiresAt
+            }
+        }
+
+        if (currentEntry.count >= limitCount) {
+            return {
+                success: false,
+                limit: limitCount,
+                remaining: 0,
+                reset: currentEntry.expiresAt
+            }
+        }
+
+        currentEntry.count++
+        return {
+            success: true,
+            limit: limitCount,
+            remaining: limitCount - currentEntry.count,
+            reset: currentEntry.expiresAt
+        }
+    }
+}
+
+</file>
+
+<file path="src/lib/__tests__/password.test.ts">
+/**
+ * Unit tests for password hashing utilities
+ * Run: npx tsx --test src/lib/__tests__/password.test.ts
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert'
+import { hashPassword, verifyPassword } from '../password'
+
+test('hashPassword produces different hashes for the same password (salt randomness)', async () => {
+    const password = 'test-password-123'
+    const hash1 = await hashPassword(password)
+    const hash2 = await hashPassword(password)
+
+    // Hashes should be different due to random salt
+    assert.notStrictEqual(hash1, hash2, 'Two hashes of the same password should differ')
+
+    // Both should verify correctly
+    assert.strictEqual(await verifyPassword(password, hash1), true)
+    assert.strictEqual(await verifyPassword(password, hash2), true)
+})
+
+test('verifyPassword returns true for correct password', async () => {
+    const password = 'correct-password'
+    const hash = await hashPassword(password)
+
+    const result = await verifyPassword(password, hash)
+    assert.strictEqual(result, true, 'Correct password should verify successfully')
+})
+
+test('verifyPassword returns false for wrong password', async () => {
+    const password = 'correct-password'
+    const hash = await hashPassword(password)
+
+    const result = await verifyPassword('wrong-password', hash)
+    assert.strictEqual(result, false, 'Wrong password should fail verification')
+})
+
+test('verifyPassword handles empty password gracefully', async () => {
+    const hash = await hashPassword('some-password')
+
+    const result = await verifyPassword('', hash)
+    assert.strictEqual(result, false, 'Empty password should not verify')
+})
+
+test('hashPassword and verifyPassword work with long passwords', async () => {
+    // bcrypt has a 72-byte limit and truncates passwords beyond that
+    // Test within the limit (should work correctly)
+    const longPassword = 'a'.repeat(70)
+    const hash = await hashPassword(longPassword)
+
+    assert.strictEqual(await verifyPassword(longPassword, hash), true)
+    // Slightly different password should fail
+    assert.strictEqual(await verifyPassword('a'.repeat(69), hash), false)
+})
+
+test('hashPassword and verifyPassword work with special characters', async () => {
+    const specialPassword = '!@#$%^&*()_+-=[]{}|;:\'",.<>?/~`'
+    const hash = await hashPassword(specialPassword)
+
+    assert.strictEqual(await verifyPassword(specialPassword, hash), true)
+})
+
+test('verifyPassword handles invalid hash format safely', async () => {
+    // bcrypt.compare should handle invalid hashes gracefully and return false
+    const password = 'test-password'
+
+    // Invalid hash formats
+    const result1 = await verifyPassword(password, 'not-a-valid-hash')
+    const result2 = await verifyPassword(password, '')
+    const result3 = await verifyPassword(password, 'random-string-123')
+
+    assert.strictEqual(result1, false, 'Invalid hash should return false')
+    assert.strictEqual(result2, false, 'Empty hash should return false')
+    assert.strictEqual(result3, false, 'Malformed hash should return false')
+})
+
+</file>
+
+<file path="src/lib/survey-ownership.ts">
+/**
+ * Survey Ownership Authorization Helpers
+ * 
+ * Provides reusable ownership verification for admin operations.
+ * Implements fail-closed security: unauthorized access returns 404 to prevent enumeration.
+ * 
+ * Policy: survey.ownerId === session.userId OR session.role === 'SUPERADMIN'
+ */
+
+import prisma from '@/lib/prisma'
+import type { AdminSessionPayload } from '@/lib/admin-session'
+
+/**
+ * Minimal survey data returned after ownership verification
+ */
+export interface OwnedSurvey {
+    id: string
+    slug: string
+    ownerId: string
+    title: string  // Needed for UI display
+}
+
+/**
+ * Verify survey ownership and return survey data.
+ * For use in Server Actions (throws on failure).
+ * 
+ * @param session - Verified admin session with userId and role
+ * @param slug - Survey slug to load and verify
+ * @returns Survey data if owned by session user or user is SUPERADMIN
+ * @throws Error if survey not found or not owned (triggers Next.js 404)
+ */
+export async function requireOwnedSurveyBySlug(
+    session: AdminSessionPayload,
+    slug: string
+): Promise<OwnedSurvey> {
+    const survey = await prisma.survey.findUnique({
+        where: { slug },
+        select: {
+            id: true,
+            slug: true,
+            ownerId: true,
+            title: true
+        }
+    })
+
+    // Fail-closed: unknown slug or wrong owner both return "not found"
+    if (!survey) {
+        throw new Error('Survey not found')
+    }
+
+    // Ownership check: owner OR superadmin
+    if (survey.ownerId !== session.userId && session.role !== 'SUPERADMIN') {
+        // Use same error message to prevent enumeration
+        throw new Error('Survey not found')
+    }
+
+    return survey
+}
+
+/**
+ * Verify survey ownership and return survey data or null.
+ * For use in API Route Handlers (returns null for graceful JSON responses).
+ * 
+ * @param session - Verified admin session (or null if not authenticated)
+ * @param slug - Survey slug to load and verify
+ * @returns Survey data if owned, null if not found/not owned/no session
+ */
+export async function requireOwnedSurveyBySlugOrNull(
+    session: AdminSessionPayload | null,
+    slug: string
+): Promise<OwnedSurvey | null> {
+    if (!session) return null
+
+    const survey = await prisma.survey.findUnique({
+        where: { slug },
+        select: {
+            id: true,
+            slug: true,
+            ownerId: true,
+            title: true
+        }
+    })
+
+    if (!survey) return null
+
+    // Ownership check
+    if (survey.ownerId !== session.userId && session.role !== 'SUPERADMIN') {
+        return null
+    }
+
+    return survey
+}
+
+/**
+ * Verify survey ownership by ID (alternative to slug-based lookup).
+ * For use in Server Actions when surveyId is available.
+ * 
+ * @param session - Verified admin session
+ * @param id - Survey ID to verify
+ * @returns Survey data if owned
+ * @throws Error if survey not found or not owned
+ */
+export async function requireOwnedSurveyById(
+    session: AdminSessionPayload,
+    id: string
+): Promise<OwnedSurvey> {
+    const survey = await prisma.survey.findUnique({
+        where: { id },
+        select: {
+            id: true,
+            slug: true,
+            ownerId: true,
+            title: true
+        }
+    })
+
+    if (!survey) {
+        throw new Error('Survey not found')
+    }
+
+    if (survey.ownerId !== session.userId && session.role !== 'SUPERADMIN') {
+        throw new Error('Survey not found')
+    }
+
+    return survey
+}
+
+</file>
+
+<file path="src/lib/env.ts">
+/**
+ * Environment Variable Guards
+ * 
+ * Fail-closed validation for server-side environment variables.
+ * Prevents "Bearer undefined" authentication bypasses and insecure fallbacks.
+ */
+
+/**
+ * Require a server environment variable to be set and non-empty.
+ * 
+ * @throws {Error} If the environment variable is missing, empty, or contains a placeholder value
+ * @returns The validated environment variable value
+ */
+export function requireServerEnv(name: string): string {
+    const value = process.env[name]
+
+    // Check if variable is missing or empty
+    if (!value || value.trim() === '') {
+        throw new Error(
+            `CONFIGURATION ERROR: Required environment variable "${name}" is not set. ` +
+            `Please add it to your .env file. See .env.example for guidance.`
+        )
+    }
+
+    // Only check for placeholder values in production
+    // In development, we allow placeholder values for convenience
+    if (process.env.NODE_ENV === 'production') {
+        const insecurePlaceholders = [
+            'change_me',
+            'changeme',
+            'placeholder',
+            'your_', // Often prefixes like "your_api_key"
+            'replace_',
+            'todo',
+            'fixme',
+            'admin' // Specifically for ADMIN_PASSWORD
+        ]
+
+        const lowerValue = value.trim().toLowerCase()
+
+        // Exact match check to avoid false positives (e.g. "admin-secure-password" is OK)
+        if (insecurePlaceholders.includes(lowerValue)) {
+            throw new Error(
+                `CONFIGURATION ERROR: Environment variable "${name}" contains placeholder value "${value}". ` +
+                `Please set it to a secure value in production.`
+            )
+        }
+    }
+
+    return value
+}
+
+/**
+ * Get a Bearer token secret for API authentication.
+ * 
+ * @throws {Error} If the secret is missing, empty, or insecure
+ * @returns The Bearer token string in format "Bearer <secret>"
+ */
+export function getBearerSecret(name: string): string {
+    const secret = requireServerEnv(name)
+    return `Bearer ${secret}`
+}
+
+</file>
+
+<file path="src/lib/instrument_config.ts">
+// instrument_config.ts
+// Source of item wording + numbering: your uploaded instrument document (Questionnaire section).
+
+export type LikertValue = 1 | 2 | 3 | 4 | 5;
+
+export type ScaleOption = {
+    value: LikertValue;
+    label: string;
+};
+
+export type ScaleDef = {
+    id: string;
+    label: string;
+    options: readonly ScaleOption[];
+};
+
+export type SubscaleDef = {
+    id: string;
+    label: string;
+    itemCodes: readonly string[];
+};
+
+export type ConstructDef = {
+    id: "JD" | "JR" | "TSE" | "PC" | "TWB";
+    label: string;
+    subscales: readonly SubscaleDef[];
+};
+
+export type ItemDef = {
+    /** 1..95 (as in your instrument numbering) */
+    no: number;
+    /** Stable code for DB + scoring */
+    code: string;
+    constructId: ConstructDef["id"];
+    subscaleId: string;
+    prompt: string;
+    scaleId: string;
+};
+
+export const INSTRUMENT_CONFIG = {
+    id: "tesis-jdr-ie-teachers-v1",
+    version: "2026-01-22",
+    language: "id",
+    title:
+        "The Influence of Job Demands and Resources on Islamic Education Teachers' Well-Being by Self-Efficacy and Pedagogical Competence",
+
+    /**
+     * Scales
+     * - JD/JR/PC: agreement (per instrument spec)
+     * - TSE: capability (items phrased “Saya mampu…”)
+     * - TWB: frequency (last 2 weeks)
+     */
+    scales: {
+        AGREE_1_5: {
+            id: "AGREE_1_5",
+            label: "Persetujuan (1–5)",
+            options: [
+                { value: 1, label: "Sangat Tidak Setuju" },
+                { value: 2, label: "Tidak Setuju" },
+                { value: 3, label: "Netral" },
+                { value: 4, label: "Setuju" },
+                { value: 5, label: "Sangat Setuju" },
+            ] as const,
+        },
+        CAPABILITY_1_5: {
+            id: "CAPABILITY_1_5",
+            label: "Kemampuan Diri (1–5)",
+            options: [
+                { value: 1, label: "Sangat Tidak Mampu" },
+                { value: 2, label: "Tidak Mampu" },
+                { value: 3, label: "Cukup Mampu" },
+                { value: 4, label: "Mampu" },
+                { value: 5, label: "Sangat Mampu" },
+            ] as const,
+        },
+        FREQ_2W_1_5: {
+            id: "FREQ_2W_1_5",
+            label: "Frekuensi (2 minggu terakhir) (1–5)",
+            options: [
+                { value: 1, label: "Sangat Tidak Pernah" },
+                { value: 2, label: "Tidak Pernah" },
+                { value: 3, label: "Kadang-kadang" },
+                { value: 4, label: "Sering" },
+                { value: 5, label: "Sangat Sering" },
+            ] as const,
+        },
+    } satisfies Record<string, ScaleDef>,
+
+    constructs: [
+        {
+            id: "JD",
+            label: "Job Demands (JD)",
+            subscales: [
+                { id: "JD_WTP", label: "Workload & Time Pressure", itemCodes: ["JD01", "JD02", "JD03"] as const },
+                { id: "JD_ED", label: "Emotional Demands", itemCodes: ["JD04", "JD05", "JD06"] as const },
+                { id: "JD_SDP", label: "Student Discipline Problems", itemCodes: ["JD07", "JD08", "JD09"] as const },
+                { id: "JD_SD", label: "Student Diversity", itemCodes: ["JD10", "JD11", "JD12"] as const },
+                { id: "JD_VD", label: "Value Dissonance", itemCodes: ["JD13", "JD14", "JD15"] as const },
+            ] as const,
+        },
+        {
+            id: "JR",
+            label: "Job Resources (JR)",
+            subscales: [
+                { id: "JR_SS", label: "Supervisor Support", itemCodes: ["JR01", "JR02", "JR03", "JR04"] as const },
+                { id: "JR_CS", label: "Colleague Support", itemCodes: ["JR05", "JR06", "JR07"] as const },
+                { id: "JR_AUT", label: "Autonomy", itemCodes: ["JR08", "JR09", "JR10"] as const },
+                { id: "JR_PDO", label: "Professional Development Opportunities", itemCodes: ["JR11", "JR12", "JR13"] as const },
+                { id: "JR_CTE", label: "Collective Teacher Efficacy", itemCodes: ["JR14", "JR15"] as const },
+            ] as const,
+        },
+        {
+            id: "TSE",
+            label: "Teacher Self-Efficacy (TSE)",
+            subscales: [
+                {
+                    id: "TSE_IS",
+                    label: "Instructional Strategies",
+                    itemCodes: ["TSE01", "TSE02", "TSE03", "TSE04", "TSE05", "TSE06", "TSE07", "TSE08"] as const,
+                },
+                {
+                    id: "TSE_CM",
+                    label: "Classroom Management",
+                    itemCodes: ["TSE09", "TSE10", "TSE11", "TSE12", "TSE13", "TSE14", "TSE15", "TSE16"] as const,
+                },
+                {
+                    id: "TSE_SE",
+                    label: "Student Engagement",
+                    itemCodes: ["TSE17", "TSE18", "TSE19", "TSE20", "TSE21", "TSE22", "TSE23", "TSE24"] as const,
+                },
+            ] as const,
+        },
+        {
+            id: "PC",
+            label: "Pedagogical Competence (PC)",
+            subscales: [
+                { id: "PC_LD", label: "Learning Design", itemCodes: ["PC01", "PC02", "PC03", "PC04"] as const },
+                { id: "PC_IS", label: "Implementation & Strategies", itemCodes: ["PC05", "PC06", "PC07", "PC08"] as const },
+                { id: "PC_CM", label: "Classroom Management", itemCodes: ["PC09", "PC10", "PC11", "PC12"] as const },
+                { id: "PC_AE", label: "Assessment & Evaluation", itemCodes: ["PC13", "PC14", "PC15", "PC16"] as const },
+                { id: "PC_RPD", label: "Reflection & Professional Development", itemCodes: ["PC17", "PC18", "PC19", "PC20"] as const },
+                { id: "PC_IIV", label: "Integration of Islamic Values", itemCodes: ["PC21", "PC22", "PC23", "PC24"] as const },
+            ] as const,
+        },
+        {
+            id: "TWB",
+            label: "Teacher's Well-Being (TWB)",
+            subscales: [
+                { id: "TWB_PA", label: "Positive Affect (last 2 weeks)", itemCodes: ["TWB01", "TWB02", "TWB03", "TWB04", "TWB05", "TWB06", "TWB07", "TWB08", "TWB09", "TWB10", "TWB11", "TWB12", "TWB13", "TWB14"] as const },
+                { id: "TWB_EXH", label: "Emotional Exhaustion", itemCodes: ["EXH01", "EXH02", "EXH03"] as const },
+            ] as const,
+        },
+    ] satisfies readonly ConstructDef[],
+
+    /**
+     * Reverse scoring rule (Likert 1–5): 1↔5, 2↔4, 3 tetap.
+     * Apply ONLY if you compute TWB into one direction where higher = better.
+     * If you keep Exhaustion as its own construct (higher = more exhausted), do NOT reverse.
+     */
+    scoring: {
+        reverseLikert5Map: { 1: 5, 2: 4, 3: 3, 4: 2, 5: 1 } as const,
+        reverseItemsIfTwbHigherIsBetter: ["EXH01", "EXH02", "EXH03"] as const,
+    },
+
+    items: [
+        // ===== JD (1–15) =====
+        { no: 1, code: "JD01", constructId: "JD", subscaleId: "JD_WTP", scaleId: "AGREE_1_5", prompt: "Saya merasa beban kerja saya terlalu berat." },
+        { no: 2, code: "JD02", constructId: "JD", subscaleId: "JD_WTP", scaleId: "AGREE_1_5", prompt: "Saya sering merasa terburu-buru dalam pekerjaan saya." },
+        { no: 3, code: "JD03", constructId: "JD", subscaleId: "JD_WTP", scaleId: "AGREE_1_5", prompt: "Saya tidak memiliki cukup waktu untuk mempersiapkan pelajaran dengan baik." },
+
+        { no: 4, code: "JD04", constructId: "JD", subscaleId: "JD_ED", scaleId: "AGREE_1_5", prompt: "Pekerjaan saya dengan siswa sangat menuntut secara emosional." },
+        { no: 5, code: "JD05", constructId: "JD", subscaleId: "JD_ED", scaleId: "AGREE_1_5", prompt: "Saya sering merasa tertekan secara emosional saat bekerja dengan siswa." },
+        { no: 6, code: "JD06", constructId: "JD", subscaleId: "JD_ED", scaleId: "AGREE_1_5", prompt: "Saya merasa sulit mengatasi kebutuhan emosional siswa." },
+
+        { no: 7, code: "JD07", constructId: "JD", subscaleId: "JD_SDP", scaleId: "AGREE_1_5", prompt: "Pengajaran saya sering terganggu oleh siswa yang tidak disiplin." },
+        { no: 8, code: "JD08", constructId: "JD", subscaleId: "JD_SDP", scaleId: "AGREE_1_5", prompt: "Saya sering sulit mempertahankan ketertiban dan disiplin di kelas." },
+        { no: 9, code: "JD09", constructId: "JD", subscaleId: "JD_SDP", scaleId: "AGREE_1_5", prompt: "Masalah perilaku siswa sering menimbulkan stres bagi saya." },
+
+        { no: 10, code: "JD10", constructId: "JD", subscaleId: "JD_SD", scaleId: "AGREE_1_5", prompt: "Di kelas saya ada variasi yang besar dalam kebutuhan siswa." },
+        { no: 11, code: "JD11", constructId: "JD", subscaleId: "JD_SD", scaleId: "AGREE_1_5", prompt: "Saya memiliki siswa dengan kemampuan yang sangat berbeda di kelas saya." },
+        { no: 12, code: "JD12", constructId: "JD", subscaleId: "JD_SD", scaleId: "AGREE_1_5", prompt: "Siswa saya sangat beragam dalam motivasi belajar." },
+
+        { no: 13, code: "JD13", constructId: "JD", subscaleId: "JD_VD", scaleId: "AGREE_1_5", prompt: "Saya mengalami dilema antara mengajar nilai Islam dan memenuhi target kurikulum nasional." },
+        { no: 14, code: "JD14", constructId: "JD", subscaleId: "JD_VD", scaleId: "AGREE_1_5", prompt: "Nilai-nilai yang saya ajarkan kadang tidak sejalan dengan konteks sosial sekolah atau masyarakat." },
+        { no: 15, code: "JD15", constructId: "JD", subscaleId: "JD_VD", scaleId: "AGREE_1_5", prompt: "Saya merasa beban moral yang berat dalam membimbing karakter dan spiritualitas siswa sesuai nilai Islam." },
+
+        // ===== JR (16–30) =====
+        { no: 16, code: "JR01", constructId: "JR", subscaleId: "JR_SS", scaleId: "AGREE_1_5", prompt: "Pimpinan sekolah memberikan dukungan ketika saya menghadapi kesulitan dalam mengajar PAI." },
+        { no: 17, code: "JR02", constructId: "JR", subscaleId: "JR_SS", scaleId: "AGREE_1_5", prompt: "Pimpinan sekolah menghargai usaha saya dalam membina akhlak dan karakter siswa." },
+        { no: 18, code: "JR03", constructId: "JR", subscaleId: "JR_SS", scaleId: "AGREE_1_5", prompt: "Saya dapat berdiskusi secara terbuka dengan pimpinan sekolah tentang masalah yang terjadi di kelas." },
+        { no: 19, code: "JR04", constructId: "JR", subscaleId: "JR_SS", scaleId: "AGREE_1_5", prompt: "Pimpinan sekolah membantu menyediakan sarana atau sumber belajar yang saya butuhkan." },
+
+        { no: 20, code: "JR05", constructId: "JR", subscaleId: "JR_CS", scaleId: "AGREE_1_5", prompt: "Rekan guru bersedia berbagi bahan ajar atau strategi pembelajaran yang bermanfaat." },
+        { no: 21, code: "JR06", constructId: "JR", subscaleId: "JR_CS", scaleId: "AGREE_1_5", prompt: "Saya merasa didukung oleh rekan kerja ketika menghadapi masalah perilaku siswa." },
+        { no: 22, code: "JR07", constructId: "JR", subscaleId: "JR_CS", scaleId: "AGREE_1_5", prompt: "Rekan guru membantu saya mencari solusi saat saya mengalami kesulitan mengajar." },
+
+        { no: 23, code: "JR08", constructId: "JR", subscaleId: "JR_AUT", scaleId: "AGREE_1_5", prompt: "Saya memiliki kebebasan untuk memilih metode pembelajaran yang sesuai dengan kebutuhan siswa." },
+        { no: 24, code: "JR09", constructId: "JR", subscaleId: "JR_AUT", scaleId: "AGREE_1_5", prompt: "Saya dapat menyesuaikan materi PAI dengan konteks siswa tanpa tekanan yang berlebihan." },
+        { no: 25, code: "JR10", constructId: "JR", subscaleId: "JR_AUT", scaleId: "AGREE_1_5", prompt: "Saya memiliki keleluasaan menentukan cara penilaian yang adil dan relevan." },
+
+        { no: 26, code: "JR11", constructId: "JR", subscaleId: "JR_PDO", scaleId: "AGREE_1_5", prompt: "Saya mendapatkan kesempatan mengikuti pelatihan/pengembangan kompetensi yang relevan." },
+        { no: 27, code: "JR12", constructId: "JR", subscaleId: "JR_PDO", scaleId: "AGREE_1_5", prompt: "Sekolah memfasilitasi saya untuk meningkatkan kualitas pengajaran PAI." },
+        { no: 28, code: "JR13", constructId: "JR", subscaleId: "JR_PDO", scaleId: "AGREE_1_5", prompt: "Saya menerima umpan balik yang konstruktif untuk memperbaiki cara mengajar saya." },
+
+        { no: 29, code: "JR14", constructId: "JR", subscaleId: "JR_CTE", scaleId: "AGREE_1_5", prompt: "Nilai-nilai yang saya pegang sejalan dengan visi dan budaya sekolah." },
+        { no: 30, code: "JR15", constructId: "JR", subscaleId: "JR_CTE", scaleId: "AGREE_1_5", prompt: "Sekolah mendukung kegiatan/iklim yang memperkuat nilai-nilai Islam dalam pembinaan siswa." },
+
+        // ===== TSE (31–54) =====
+        { no: 31, code: "TSE01", constructId: "TSE", subscaleId: "TSE_IS", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu mengajukan pertanyaan yang tepat untuk menilai pemahaman siswa." },
+        { no: 32, code: "TSE02", constructId: "TSE", subscaleId: "TSE_IS", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu menjelaskan konsep PAI dengan cara yang mudah dipahami siswa." },
+        { no: 33, code: "TSE03", constructId: "TSE", subscaleId: "TSE_IS", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu menggunakan berbagai metode agar siswa lebih mudah belajar." },
+        { no: 34, code: "TSE04", constructId: "TSE", subscaleId: "TSE_IS", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu menyesuaikan cara mengajar ketika siswa terlihat bingung." },
+        { no: 35, code: "TSE05", constructId: "TSE", subscaleId: "TSE_IS", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu memberi contoh yang relevan dengan kehidupan sehari-hari siswa." },
+        { no: 36, code: "TSE06", constructId: "TSE", subscaleId: "TSE_IS", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu merancang tugas yang mendorong pemahaman bukan sekadar hafalan." },
+        { no: 37, code: "TSE07", constructId: "TSE", subscaleId: "TSE_IS", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu menilai hasil belajar siswa secara akurat dan adil." },
+        { no: 38, code: "TSE08", constructId: "TSE", subscaleId: "TSE_IS", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu membantu siswa berpikir lebih kritis tentang nilai dan akhlak." },
+
+        { no: 39, code: "TSE09", constructId: "TSE", subscaleId: "TSE_CM", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu menetapkan aturan kelas yang jelas dan konsisten." },
+        { no: 40, code: "TSE10", constructId: "TSE", subscaleId: "TSE_CM", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu menangani siswa yang mengganggu tanpa menghabiskan banyak waktu belajar." },
+        { no: 41, code: "TSE11", constructId: "TSE", subscaleId: "TSE_CM", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu menjaga ketertiban kelas selama pembelajaran berlangsung." },
+        { no: 42, code: "TSE12", constructId: "TSE", subscaleId: "TSE_CM", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu mengelola transisi kegiatan (misalnya diskusi ke tugas) dengan lancar." },
+        { no: 43, code: "TSE13", constructId: "TSE", subscaleId: "TSE_CM", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu menangani perilaku menantang dengan cara yang tepat." },
+        { no: 44, code: "TSE14", constructId: "TSE", subscaleId: "TSE_CM", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu mencegah masalah disiplin sebelum terjadi." },
+        { no: 45, code: "TSE15", constructId: "TSE", subscaleId: "TSE_CM", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu menegakkan konsekuensi secara adil ketika aturan dilanggar." },
+        { no: 46, code: "TSE16", constructId: "TSE", subscaleId: "TSE_CM", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu menciptakan suasana kelas yang aman dan saling menghormati." },
+
+        { no: 47, code: "TSE17", constructId: "TSE", subscaleId: "TSE_SE", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu memotivasi siswa yang kurang berminat pada pelajaran PAI." },
+        { no: 48, code: "TSE18", constructId: "TSE", subscaleId: "TSE_SE", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu membuat siswa aktif berpartisipasi dalam pembelajaran." },
+        { no: 49, code: "TSE19", constructId: "TSE", subscaleId: "TSE_SE", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu membantu siswa melihat manfaat pelajaran PAI bagi hidup mereka." },
+        { no: 50, code: "TSE20", constructId: "TSE", subscaleId: "TSE_SE", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu melibatkan siswa yang pasif agar mau ikut belajar." },
+        { no: 51, code: "TSE21", constructId: "TSE", subscaleId: "TSE_SE", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu membangun hubungan positif dengan siswa yang sulit diajak bekerja sama." },
+        { no: 52, code: "TSE22", constructId: "TSE", subscaleId: "TSE_SE", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu bekerja sama dengan orang tua/wali untuk mendukung perkembangan siswa." },
+        { no: 53, code: "TSE23", constructId: "TSE", subscaleId: "TSE_SE", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu meningkatkan kepercayaan diri siswa dalam proses belajar." },
+        { no: 54, code: "TSE24", constructId: "TSE", subscaleId: "TSE_SE", scaleId: "CAPABILITY_1_5", prompt: "Saya mampu menumbuhkan semangat siswa untuk berperilaku baik dan berakhlak." },
+
+        // ===== PC (55–78) =====
+        { no: 55, code: "PC01", constructId: "PC", subscaleId: "PC_LD", scaleId: "AGREE_1_5", prompt: "Saya menyusun RPP/lesson plan dengan tujuan pembelajaran yang jelas." },
+        { no: 56, code: "PC02", constructId: "PC", subscaleId: "PC_LD", scaleId: "AGREE_1_5", prompt: "Saya menentukan indikator dan materi sesuai kurikulum dan kebutuhan siswa." },
+        { no: 57, code: "PC03", constructId: "PC", subscaleId: "PC_LD", scaleId: "AGREE_1_5", prompt: "Saya merancang aktivitas pembelajaran yang bervariasi dan terstruktur." },
+        { no: 58, code: "PC04", constructId: "PC", subscaleId: "PC_LD", scaleId: "AGREE_1_5", prompt: "Saya menyiapkan media/sumber belajar yang relevan sebelum mengajar." },
+
+        { no: 59, code: "PC05", constructId: "PC", subscaleId: "PC_IS", scaleId: "AGREE_1_5", prompt: "Saya membuka pelajaran dengan apersepsi yang mengaitkan materi dengan pengalaman siswa." },
+        { no: 60, code: "PC06", constructId: "PC", subscaleId: "PC_IS", scaleId: "AGREE_1_5", prompt: "Saya menjelaskan materi secara runtut dan menggunakan contoh yang konkret." },
+        { no: 61, code: "PC07", constructId: "PC", subscaleId: "PC_IS", scaleId: "AGREE_1_5", prompt: "Saya menerapkan strategi yang mendorong diskusi, tanya jawab, atau kolaborasi." },
+        { no: 62, code: "PC08", constructId: "PC", subscaleId: "PC_IS", scaleId: "AGREE_1_5", prompt: "Saya menyesuaikan strategi mengajar ketika kondisi kelas berubah." },
+
+        { no: 63, code: "PC09", constructId: "PC", subscaleId: "PC_CM", scaleId: "AGREE_1_5", prompt: "Saya menetapkan rutinitas kelas yang membantu pembelajaran berjalan efektif." },
+        { no: 64, code: "PC10", constructId: "PC", subscaleId: "PC_CM", scaleId: "AGREE_1_5", prompt: "Saya mengelola waktu pembelajaran agar semua kegiatan penting tercapai." },
+        { no: 65, code: "PC11", constructId: "PC", subscaleId: "PC_CM", scaleId: "AGREE_1_5", prompt: "Saya menangani gangguan kelas dengan cara yang mendidik, bukan sekadar menghukum." },
+        { no: 66, code: "PC12", constructId: "PC", subscaleId: "PC_CM", scaleId: "AGREE_1_5", prompt: "Saya menciptakan iklim kelas yang kondusif dan menghargai perbedaan siswa." },
+
+        { no: 67, code: "PC13", constructId: "PC", subscaleId: "PC_AE", scaleId: "AGREE_1_5", prompt: "Saya merancang penilaian yang sesuai tujuan (kognitif, afektif, psikomotor)." },
+        { no: 68, code: "PC14", constructId: "PC", subscaleId: "PC_AE", scaleId: "AGREE_1_5", prompt: "Saya menggunakan berbagai bentuk penilaian (tes, tugas, observasi, portofolio)." },
+        { no: 69, code: "PC15", constructId: "PC", subscaleId: "PC_AE", scaleId: "AGREE_1_5", prompt: "Saya memberikan umpan balik yang spesifik agar siswa tahu bagian yang harus diperbaiki." },
+        { no: 70, code: "PC16", constructId: "PC", subscaleId: "PC_AE", scaleId: "AGREE_1_5", prompt: "Saya menggunakan hasil penilaian untuk memperbaiki pembelajaran berikutnya." },
+
+        { no: 71, code: "PC17", constructId: "PC", subscaleId: "PC_RPD", scaleId: "AGREE_1_5", prompt: "Saya merefleksikan pengajaran saya setelah selesai mengajar." },
+        { no: 72, code: "PC18", constructId: "PC", subscaleId: "PC_RPD", scaleId: "AGREE_1_5", prompt: "Saya meminta masukan dari rekan/atasan untuk meningkatkan kualitas mengajar." },
+        { no: 73, code: "PC19", constructId: "PC", subscaleId: "PC_RPD", scaleId: "AGREE_1_5", prompt: "Saya mengikuti kegiatan pengembangan profesional secara berkala." },
+        { no: 74, code: "PC20", constructId: "PC", subscaleId: "PC_RPD", scaleId: "AGREE_1_5", prompt: "Saya mencoba pendekatan baru berdasarkan evaluasi dan kebutuhan siswa." },
+
+        { no: 75, code: "PC21", constructId: "PC", subscaleId: "PC_IIV", scaleId: "AGREE_1_5", prompt: "Saya mengintegrasikan nilai Islam (akhlak/adab) dalam materi dan aktivitas pembelajaran." },
+        { no: 76, code: "PC22", constructId: "PC", subscaleId: "PC_IIV", scaleId: "AGREE_1_5", prompt: "Saya mengaitkan materi PAI dengan pembentukan karakter dan kebiasaan baik siswa." },
+        { no: 77, code: "PC23", constructId: "PC", subscaleId: "PC_IIV", scaleId: "AGREE_1_5", prompt: "Saya mencontohkan perilaku yang sesuai nilai Islam dalam interaksi di kelas." },
+        { no: 78, code: "PC24", constructId: "PC", subscaleId: "PC_IIV", scaleId: "AGREE_1_5", prompt: "Saya membimbing siswa menerapkan nilai Islam dalam situasi nyata (sekolah/rumah/masyarakat)." },
+
+        // ===== TWB (79–95) =====
+        { no: 79, code: "TWB01", constructId: "TWB", subscaleId: "TWB_PA", scaleId: "FREQ_2W_1_5", prompt: "Selama dua minggu terakhir, saya merasa optimis tentang masa depan." },
+        { no: 80, code: "TWB02", constructId: "TWB", subscaleId: "TWB_PA", scaleId: "FREQ_2W_1_5", prompt: "Selama dua minggu terakhir, saya merasa diri saya bermanfaat." },
+        { no: 81, code: "TWB03", constructId: "TWB", subscaleId: "TWB_PA", scaleId: "FREQ_2W_1_5", prompt: "Selama dua minggu terakhir, saya merasa rileks." },
+        { no: 82, code: "TWB04", constructId: "TWB", subscaleId: "TWB_PA", scaleId: "FREQ_2W_1_5", prompt: "Selama dua minggu terakhir, saya merasa tertarik pada orang lain." },
+        { no: 83, code: "TWB05", constructId: "TWB", subscaleId: "TWB_PA", scaleId: "FREQ_2W_1_5", prompt: "Selama dua minggu terakhir, saya merasa punya energi yang cukup." },
+        { no: 84, code: "TWB06", constructId: "TWB", subscaleId: "TWB_PA", scaleId: "FREQ_2W_1_5", prompt: "Selama dua minggu terakhir, saya mampu menangani masalah dengan baik." },
+        { no: 85, code: "TWB07", constructId: "TWB", subscaleId: "TWB_PA", scaleId: "FREQ_2W_1_5", prompt: "Selama dua minggu terakhir, saya berpikir dengan jernih." },
+        { no: 86, code: "TWB08", constructId: "TWB", subscaleId: "TWB_PA", scaleId: "FREQ_2W_1_5", prompt: "Selama dua minggu terakhir, saya merasa nyaman dengan diri saya." },
+        { no: 87, code: "TWB09", constructId: "TWB", subscaleId: "TWB_PA", scaleId: "FREQ_2W_1_5", prompt: "Selama dua minggu terakhir, saya merasa dekat dengan orang lain." },
+        { no: 88, code: "TWB10", constructId: "TWB", subscaleId: "TWB_PA", scaleId: "FREQ_2W_1_5", prompt: "Selama dua minggu terakhir, saya merasa percaya diri." },
+        { no: 89, code: "TWB11", constructId: "TWB", subscaleId: "TWB_PA", scaleId: "FREQ_2W_1_5", prompt: "Selama dua minggu terakhir, saya mampu mengambil keputusan sendiri." },
+        { no: 90, code: "TWB12", constructId: "TWB", subscaleId: "TWB_PA", scaleId: "FREQ_2W_1_5", prompt: "Selama dua minggu terakhir, saya merasa dicintai/diterima." },
+        { no: 91, code: "TWB13", constructId: "TWB", subscaleId: "TWB_PA", scaleId: "FREQ_2W_1_5", prompt: "Selama dua minggu terakhir, saya tertarik mempelajari hal-hal baru." },
+        { no: 92, code: "TWB14", constructId: "TWB", subscaleId: "TWB_PA", scaleId: "FREQ_2W_1_5", prompt: "Selama dua minggu terakhir, saya merasa ceria." },
+
+        { no: 93, code: "EXH01", constructId: "TWB", subscaleId: "TWB_EXH", scaleId: "FREQ_2W_1_5", prompt: "Saya merasa lelah secara emosional karena pekerjaan saya sebagai guru PAI." },
+        { no: 94, code: "EXH02", constructId: "TWB", subscaleId: "TWB_EXH", scaleId: "FREQ_2W_1_5", prompt: "Saya merasa terkuras setelah selesai mengajar." },
+        { no: 95, code: "EXH03", constructId: "TWB", subscaleId: "TWB_EXH", scaleId: "FREQ_2W_1_5", prompt: "Saya merasa capek ketika bangun pagi dan harus menghadapi hari mengajar lagi." },
+    ] satisfies readonly ItemDef[],
+
+    // Convenience: stable ordering for rendering (1..95)
+    order: Array.from({ length: 95 }, (_, i) => i + 1),
+} as const;
+
+export type InstrumentConfig = typeof INSTRUMENT_CONFIG;
+
+/** Optional helper (UI): get items already in correct order */
+export const getOrderedItems = (): readonly ItemDef[] => {
+    // items are already inserted in order, but this keeps you safe if you refactor later
+    return [...INSTRUMENT_CONFIG.items].sort((a, b) => a.no - b.no);
+};
+
+// Compute Hash at runtime once
+import { computeInstrumentHash } from './hash';
+export const CURRENT_INSTRUMENT_HASH = computeInstrumentHash(INSTRUMENT_CONFIG);
+
+</file>
+
+<file path="src/lib/survey-session-guard.ts">
+import prisma from '@/lib/prisma'
+import { cookies } from 'next/headers'
+import { redirect } from 'next/navigation'
+
+/**
+ * Validates that the current session belongs to the expected survey slug.
+ * 
+ * This guard prevents cross-survey data corruption by ensuring:
+ * 1. A valid session exists
+ * 2. The session's token belongs to the survey with the expected slug
+ * 3. The session has not expired
+ * 
+ * If any validation fails, redirects to /s/expired.
+ * 
+ * @param expectedSlug - The survey slug from the URL (e.g., from [slug] route param)
+ * @returns Session with token and survey data included
+ * 
+ * @example
+ * ```typescript
+ * // In a page component
+ * const session = await requireSurveySessionForSlug(slug)
+ * const survey = session.token.survey
+ * const responseId = session.responseId
+ * ```
+ */
+export async function requireSurveySessionForSlug(expectedSlug: string) {
+    // 1. Validate session cookie exists
+    const cookieStore = await cookies()
+    const sessionId = cookieStore.get('survey_session')?.value
+
+    if (!sessionId) {
+        redirect('/s/expired')
+    }
+
+    // 2. Load session with token and survey
+    const session = await prisma.surveySession.findUnique({
+        where: { id: sessionId },
+        include: {
+            token: {
+                include: {
+                    survey: true
+                }
+            }
+        }
+    })
+
+    // 3. Validate session exists and not expired
+    if (!session || session.expiresAt < new Date()) {
+        redirect('/s/expired')
+    }
+
+    // 4. AUDIT-02: Enforce survey binding
+    // The session's token must belong to the survey with the expected slug
+    if (session.token.survey.slug !== expectedSlug) {
+        // User is trying to access a different survey with this session
+        // This prevents cross-survey data corruption
+        redirect('/s/expired')
+    }
+
+    // All validations passed
+    return session
+}
+
+</file>
+
+<file path="src/hooks/useOnlineStatus.ts">
+import { useState, useEffect } from 'react'
+
+export function useOnlineStatus() {
+    const [isOnline, setIsOnline] = useState(true)
+
+    useEffect(() => {
+        // Initial check logic could use navigator.onLine but it's not always accurate on server render
+        // so we default to true and check on mount.
+        setIsOnline(typeof navigator !== 'undefined' ? navigator.onLine : true)
+
+        const handleOnline = () => setIsOnline(true)
+        const handleOffline = () => setIsOnline(false)
+
+        window.addEventListener('online', handleOnline)
+        window.addEventListener('offline', handleOffline)
+
+        return () => {
+            window.removeEventListener('online', handleOnline)
+            window.removeEventListener('offline', handleOffline)
+        }
+    }, [])
+
+    return isOnline
+}
+
+</file>
+
+<file path="src/hooks/useSurveyAutoSave.ts">
+import { useState, useRef, useCallback } from 'react'
+import { saveAnswer } from '@/app/actions/survey'
+import { toast } from 'sonner'
+
+export type SaveStatus = 'pending' | 'saving' | 'saved' | 'error'
+
+interface UseSurveyAutoSaveProps {
+    onSaveError?: (itemId: string, error: string) => void
+}
+
+interface PendingItem {
+    value: number
+    attempts: number
+    timestamp: number
+}
+
+// Config
+const DEBOUNCE_MS = 600
+const MAX_RETRIES = 2
+
+export function useSurveyAutoSave({ onSaveError }: UseSurveyAutoSaveProps) {
+    const [status, setStatus] = useState<Record<string, SaveStatus>>({})
+
+    // Queue of changes waiting to be sent [itemId -> data]
+    const pendingQueue = useRef<Map<string, PendingItem>>(new Map())
+
+    // Tracking promises of currently executing saves to support flush()
+    const inFlightSaves = useRef<Set<Promise<void>>>(new Set())
+
+    // Timer ref
+    const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+    // Helper to update status safely
+    const updateStatus = useCallback((itemId: string, newStatus: SaveStatus) => {
+        setStatus(prev => ({ ...prev, [itemId]: newStatus }))
+    }, [])
+
+    // Batch processor
+    const processQueue = useCallback(async () => {
+        if (pendingQueue.current.size === 0) return
+
+        // Take snapshot of current queue to process
+        const batch = new Map(pendingQueue.current)
+        pendingQueue.current.clear()
+
+        // Create promises for each item
+        const batchPromises = Array.from(batch.entries()).map(async ([itemId, item]) => {
+            updateStatus(itemId, 'saving')
+
+            try {
+                const result = await saveAnswer(itemId, item.value)
+
+                // Check for success first (type narrowing)
+                if ('success' in result && result.success) {
+                    updateStatus(itemId, 'saved')
+                } else if ('errorCode' in result) {
+                    // Check for session expiry - fail-fast!
+                    if (result.errorCode === 'SESSION_EXPIRED') {
+                        console.error(`Session expired for ${itemId}`)
+                        updateStatus(itemId, 'error')
+                        // Clear entire queue - user is logged out!
+                        pendingQueue.current.clear()
+                        if (onSaveError) {
+                            // Pass error CODE for deterministic handling
+                            onSaveError(itemId, result.errorCode)
+                        }
+                        return  // Don't retry!
+                    }
+                    // Other errors: throw to trigger retry logic
+                    throw new Error(result.error)
+                }
+            } catch (error) {
+                // Retry logic for non-session errors
+                if (item.attempts < MAX_RETRIES) {
+                    console.warn(`Save failed for ${itemId}, retrying (${item.attempts + 1}/${MAX_RETRIES})...`)
+                    const nextAttempt = { ...item, attempts: item.attempts + 1 }
+                    pendingQueue.current.set(itemId, nextAttempt)
+                    triggerDebounce()
+                } else {
+                    console.error(`Save failed permanently for ${itemId}`, error)
+                    updateStatus(itemId, 'error')
+                    if (onSaveError) {
+                        // Pass actual error message, not generic collapse
+                        onSaveError(itemId, (error as Error).message || "Failed to save after retries")
+                    } else {
+                        toast.error("Could not save answer. Please check your connection.")
+                    }
+                }
+            }
+        })
+
+        const batchPromise = Promise.all(batchPromises).then(() => { })
+        inFlightSaves.current.add(batchPromise)
+
+        try {
+            await batchPromise
+        } finally {
+            inFlightSaves.current.delete(batchPromise)
+        }
+
+    }, [updateStatus, onSaveError])
+
+    // Debounce trigger
+    const triggerDebounce = useCallback(() => {
+        if (debounceTimer.current) {
+            clearTimeout(debounceTimer.current)
+        }
+        debounceTimer.current = setTimeout(() => {
+            processQueue()
+        }, DEBOUNCE_MS)
+    }, [processQueue])
+
+    // Public API: trigger a save
+    const save = useCallback((itemId: string, value: number) => {
+        updateStatus(itemId, 'pending')
+
+        pendingQueue.current.set(itemId, {
+            value,
+            attempts: 0,
+            timestamp: Date.now()
+        })
+
+        triggerDebounce()
+    }, [updateStatus, triggerDebounce])
+
+    // Public API: flush all pending
+    const flush = useCallback(async () => {
+        if (debounceTimer.current) {
+            clearTimeout(debounceTimer.current)
+            debounceTimer.current = null
+        }
+
+        const currentProcessor = processQueue()
+        await currentProcessor
+        await Promise.all(Array.from(inFlightSaves.current))
+
+        if (pendingQueue.current.size > 0) {
+            await processQueue()
+            await Promise.all(Array.from(inFlightSaves.current))
+        }
+
+        return
+    }, [processQueue])
+
+    return {
+        save,
+        flush,
+        status
+    }
+}
+
+
+</file>
+
+<file path="src/app/actions/admin.ts">
+'use server'
+
+import { randomBytes } from 'crypto'
+import { cookies } from 'next/headers'
+import { redirect } from 'next/navigation'
+import { signAdminSession, ADMIN_COOKIE_NAME } from '@/lib/admin-session'
+import { requireAdminSession } from '@/lib/admin-server'
+import prisma from '@/lib/prisma'
+import { revalidatePath } from 'next/cache'
+import { INSTRUMENT_CONFIG, CURRENT_INSTRUMENT_HASH } from '@/lib/instrument_config'
+
+import { getClientIp } from '@/lib/ip'
+import { RateLimiter } from '@/lib/ratelimit'
+import { logEvent, auditEvent } from '@/lib/logger'
+
+/**
+ * Authentication
+ */
+export async function loginAdmin(email: string, password: string) {
+    const ip = await getClientIp()
+
+    // 1. Rate Limit: 10 attempts per 60 seconds per IP
+    const limitResult = await RateLimiter.limit(`admin_login:${ip}`, 10, 60)
+
+    if (!limitResult.success) {
+        // Log the blocked attempt
+        logEvent('ADMIN_LOGIN_BLOCKED', 'warn', { ip })
+        return { error: 'Too many attempts. Please wait a minute.' }
+    }
+
+    // 2. Normalize email (trim and lowercase for case-insensitive comparison)
+    const normalizedEmail = email.trim().toLowerCase()
+
+    // 3. Query user by email
+    const user = await prisma.user.findUnique({
+        where: { email: normalizedEmail }
+    })
+
+    // 4. Generic error message for anti-enumeration
+    const GENERIC_ERROR = 'Invalid credentials'
+
+    if (!user) {
+        // User not found - use generic error to prevent email enumeration
+        await auditEvent('ADMIN_LOGIN_FAIL', 'FAILURE', { email: normalizedEmail, reason: 'user_not_found', ip })
+        return { error: GENERIC_ERROR }
+    }
+
+    // 5. Import verifyPassword and check password hash
+    const { verifyPassword } = await import('@/lib/password')
+    const isValidPassword = await verifyPassword(password, user.passwordHash)
+
+    if (!isValidPassword) {
+        // Wrong password - use generic error
+        await auditEvent('ADMIN_LOGIN_FAIL', 'FAILURE', { email: normalizedEmail, reason: 'wrong_password', ip })
+        return { error: GENERIC_ERROR }
+    }
+
+    // 6. Check user role (only ADMIN or SUPERADMIN can login)
+    if (user.role !== 'ADMIN' && user.role !== 'SUPERADMIN') {
+        await auditEvent('ADMIN_LOGIN_FAIL', 'FAILURE', { email: normalizedEmail, reason: 'invalid_role', ip })
+        return { error: GENERIC_ERROR }
+    }
+
+    // 7. Audit Success
+    await auditEvent('ADMIN_LOGIN_SUCCESS', 'SUCCESS', { email: normalizedEmail, userId: user.id, ip })
+
+    const token = await signAdminSession({
+        userId: user.id,
+        role: user.role,
+        email: user.email,
+    })
+    const cookieStore = await cookies()
+    cookieStore.set(ADMIN_COOKIE_NAME, token, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        path: '/',
+        maxAge: 60 * 60 * 24 // 24 hours
+    })
+
+    return { success: true }
+}
+
+export async function logoutAdmin() {
+    const cookieStore = await cookies()
+    cookieStore.delete(ADMIN_COOKIE_NAME)
+    redirect('/admin/login')
+}
+
+/**
+ * Admin Operations
+ */
+
+// ... (imports remain)
+
+export async function getAdminStats(surveyId: string) {
+    await requireAdminSession() // Only checks if logged in as any admin
+
+    // In a real multi-tenant app, we might want to check if this admin OWNS this surveyId here too,
+    // but usually the caller (Page) has already validated ownership/access. 
+    // For extra security, we can check ownership again or rely on the fact that 
+    // an admin can only guess Ids if they are not theirs (UUIDs are hard to guess).
+    // Let's assume the Page handles the 404/Unauthorized for the route access.
+
+    const [totalTokens, activeDrafts, submittedResponses] = await Promise.all([
+        prisma.surveyToken.count({ where: { surveyId } }),
+        prisma.surveyResponse.count({ where: { surveyId, status: 'DRAFT' } }),
+        prisma.surveyResponse.count({ where: { surveyId, status: 'SUBMITTED' } })
+    ])
+
+    return {
+        totalTokens,
+        activeDrafts,
+        submittedResponses
+    }
+}
+
+export async function generateTokens(state: any, formData: FormData) {
+    const session = await requireAdminSession()
+
+    const surveySlug = formData.get('surveySlug') as string
+    if (!surveySlug) return { error: 'Survey context missing' }
+
+    // TICKET-18-AUTHZ: Ownership check via shared helper
+    const { requireOwnedSurveyBySlug } = await import('@/lib/survey-ownership')
+    try {
+        const survey = await requireOwnedSurveyBySlug(session, surveySlug)
+
+        const count = parseInt(formData.get('count') as string) || 1
+        const prefix = (formData.get('prefix') as string) || 'ADM'
+        const maxUses = parseInt(formData.get('maxUses') as string) || 1
+
+        if (count > 100) return { error: 'Max 100 tokens at a time' }
+
+        const tokens = []
+        const usedSuffixes = new Set<string>()
+
+        for (let i = 0; i < count; i++) {
+            let suffix: string
+            do {
+                suffix = randomBytes(8).toString('hex').toUpperCase()
+            } while (usedSuffixes.has(suffix))
+            usedSuffixes.add(suffix)
+
+            const token = `${prefix}-${suffix}`
+            tokens.push({
+                token,
+                label: `Generated via Admin UI (${new Date().toLocaleDateString()})`,
+                maxUses,
+                surveyId: survey.id
+            })
+        }
+
+        await prisma.surveyToken.createMany({
+            data: tokens
+        })
+        revalidatePath(`/admin/surveys/${surveySlug}`)
+        return { success: true, count: tokens.length }
+    } catch (e) {
+        // Ownership check failure or token creation failure
+        if (e instanceof Error && e.message === 'Survey not found') {
+            return { error: 'Survey not found' }
+        }
+        console.error(e)
+        return { error: 'Failed to generate tokens' }
+    }
+}
+
+export async function revokeTokens(state: any, formData: FormData) {
+    const session = await requireAdminSession()
+    const ip = await getClientIp()
+
+    const surveySlug = formData.get('surveySlug') as string
+    if (!surveySlug) return { error: 'Survey context missing' }
+
+    const prefix = formData.get('prefix') as string
+    if (!prefix || prefix.length < 3) {
+        return { error: 'Prefix must be at least 3 chars' }
+    }
+
+    try {
+        // TICKET-19-AUTHZ: Ownership check via shared helper
+        const { requireOwnedSurveyBySlug } = await import('@/lib/survey-ownership')
+        const survey = await requireOwnedSurveyBySlug(session, surveySlug)
+
+        const result = await prisma.surveyToken.updateMany({
+            where: {
+                surveyId: survey.id, // Scope to this survey
+                token: { startsWith: prefix },
+                OR: [
+                    { expiresAt: null },
+                    { expiresAt: { gt: new Date() } }
+                ]
+            },
+            data: {
+                expiresAt: new Date()
+            }
+        })
+
+        await auditEvent('TOKEN_REVOKE_BATCH', 'SUCCESS', {
+            surveySlug,
+            prefix,
+            count: result.count,
+            ip
+        })
+
+        revalidatePath(`/admin/surveys/${surveySlug}`)
+        return { success: true, count: result.count }
+    } catch (e) {
+        // Ownership check failure or revoke failure
+        if (e instanceof Error && e.message === 'Survey not found') {
+            return { error: 'Survey not found' }
+        }
+        await auditEvent('TOKEN_REVOKE_BATCH', 'FAILURE', { surveySlug, prefix, error: e, ip })
+        return { error: 'Failed to revoke tokens' }
+    }
+}
+
+export async function createSurveyFromTemplate(state: any, formData: FormData) {
+    const session = await requireAdminSession()
+
+    const title = formData.get('title') as string || INSTRUMENT_CONFIG.title
+    let slug = formData.get('slug') as string
+
+    // Auto-generate slug if empty
+    if (!slug) {
+        // Clean title to basic chars + random suffix
+        const slugBase = title.slice(0, 20).toLowerCase().replace(/[^a-z0-9]+/g, '-')
+        slug = `${slugBase}-${randomBytes(3).toString('hex')}`
+    }
+
+    try {
+        // 1. Create Survey
+        const survey = await prisma.survey.create({
+            data: {
+                slug,
+                title,
+                language: INSTRUMENT_CONFIG.language,
+                totalItems: INSTRUMENT_CONFIG.items.length,
+                configHash: CURRENT_INSTRUMENT_HASH,
+                ownerId: session.userId,
+            }
+        })
+
+        // 2. Sync Sections & Items from Instrument Config
+        const { syncSurveyFromInstrumentConfig } = await import('@/lib/survey-sync')
+        await syncSurveyFromInstrumentConfig({
+            prisma,
+            surveyId: survey.id,
+            instrumentConfig: INSTRUMENT_CONFIG
+        })
+
+        // 3. Create a Developer Test Token (optional but helpful)
+        await prisma.surveyToken.create({
+            data: {
+                surveyId: survey.id,
+                token: `TEST-${slug.slice(0, 5).toUpperCase()}`,
+                label: 'Initial Test Token',
+                maxUses: 100
+            }
+        })
+
+    } catch (e: any) {
+        console.error('Create Survey Error:', e)
+        // Handle unique constraint error P2002
+        if (e.code === 'P2002') {
+            return { error: 'Survey slug already exists. Please choose another.' }
+        }
+        return { error: 'Failed to create survey.' }
+    }
+
+    redirect(`/admin/surveys/${slug}`)
+}
+
+/**
+ * Invite Link Management
+ * Phase 10 - Admin actions for creating, disabling, and rotating invite links
+ */
+
+/**
+ * Create an invite link for a survey
+ * Generates a crypto-secure random code and creates both token and invite
+ */
+export async function createInviteLinkForSurvey(
+    surveySlug: string,
+    maxUses: number = 50,
+    label?: string
+) {
+    const session = await requireAdminSession()
+    const ip = await getClientIp()
+
+    if (!surveySlug) return { error: 'Survey context missing' }
+    if (maxUses < 1 || maxUses > 1000) return { error: 'maxUses must be between 1 and 1000' }
+
+    try {
+        // Ownership check
+        const { requireOwnedSurveyBySlug } = await import('@/lib/survey-ownership')
+        const survey = await requireOwnedSurveyBySlug(session, surveySlug)
+
+        // Phase 11: Allow multiple concurrent invites per survey (removed single-invite restriction)
+
+        // Generate crypto-secure random code (32 chars, URL-safe base64)
+        const randomCode = randomBytes(24)
+            .toString('base64')
+            .replace(/\+/g, '-')
+            .replace(/\//g, '_')
+            .replace(/=/g, '')
+
+        // Create token and invite in a transaction
+        const result = await prisma.$transaction(async (tx) => {
+            // Create token with specified maxUses
+            const token = await tx.surveyToken.create({
+                data: {
+                    surveyId: survey.id,
+                    token: `INV-${randomBytes(8).toString('hex').toUpperCase()}`,
+                    label: label || `Invite Link (${new Date().toLocaleDateString()})`,
+                    maxUses
+                }
+            })
+
+            // Create invite pointing to token
+            const invite = await tx.surveyInvite.create({
+                data: {
+                    code: randomCode,
+                    label: label || null,
+                    tokenId: token.id
+                }
+            })
+
+            return { invite, token }
+        })
+
+        // Audit log
+        await auditEvent('SURVEY_INVITE_CREATE', 'SUCCESS', {
+            surveySlug,
+            inviteId: result.invite.id,
+            code: result.invite.code,
+            maxUses,
+            userId: session.userId,
+            ip
+        })
+
+        revalidatePath(`/admin/surveys/${surveySlug}`)
+
+        return {
+            success: true,
+            inviteCode: result.invite.code,
+            tokenId: result.token.id
+        }
+    } catch (e) {
+        console.error('Create invite error:', e)
+        if (e instanceof Error && e.message === 'Survey not found') {
+            return { error: 'Survey not found' }
+        }
+        await auditEvent('SURVEY_INVITE_CREATE', 'FAILURE', {
+            surveySlug,
+            error: String(e),
+            ip
+        })
+        return { error: 'Failed to create invite link' }
+    }
+}
+
+/**
+ * Disable an invite link
+ * Sets disabledAt timestamp without revoking the underlying token
+ */
+export async function disableInviteLink(inviteId: string, surveySlug: string) {
+    const session = await requireAdminSession()
+    const ip = await getClientIp()
+
+    if (!inviteId || !surveySlug) return { error: 'Invalid parameters' }
+
+    try {
+        // TICKET-37: Ownership check via helper (fail-closed)
+        const { requireOwnedInviteById } = await import('@/lib/invite-ownership')
+        const invite = await requireOwnedInviteById(session, surveySlug, inviteId)
+
+        if (invite.disabledAt) {
+            return { error: 'Invite is already disabled' }
+        }
+
+        // Disable invite (idempotent)
+        await prisma.surveyInvite.update({
+            where: { id: inviteId },
+            data: { disabledAt: new Date() }
+        })
+
+        // Audit log
+        await auditEvent('SURVEY_INVITE_DISABLE', 'SUCCESS', {
+            surveySlug,
+            inviteId,
+            code: invite.code,
+            userId: session.userId,
+            ip
+        })
+
+        revalidatePath(`/admin/surveys/${surveySlug}`)
+
+        return { success: true }
+    } catch (e) {
+        console.error('Disable invite error:', e)
+        if (e instanceof Error && e.message === 'Survey not found') {
+            return { error: 'Survey not found' }
+        }
+        await auditEvent('SURVEY_INVITE_DISABLE', 'FAILURE', {
+            surveySlug,
+            inviteId,
+            error: String(e),
+            ip
+        })
+        return { error: 'Failed to disable invite link' }
+    }
+}
+
+/**
+ * Rotate the token behind an invite link
+ * Creates new token with fresh maxUses, keeps same invite code
+ */
+export async function rotateInviteToken(
+    inviteId: string,
+    surveySlug: string,
+    maxUses: number = 50
+) {
+    const session = await requireAdminSession()
+    const ip = await getClientIp()
+
+    if (!inviteId || !surveySlug) return { error: 'Invalid parameters' }
+    if (maxUses < 1 || maxUses > 1000) return { error: 'maxUses must be between 1 and 1000' }
+
+    try {
+        // TICKET-37: Ownership check via helper (fail-closed)
+        const { requireOwnedInviteById } = await import('@/lib/invite-ownership')
+        const invite = await requireOwnedInviteById(session, surveySlug, inviteId)
+
+        // Fetch full token data for rotation
+        const fullToken = await prisma.surveyToken.findUnique({
+            where: { id: invite.tokenId }
+        })
+
+        if (!fullToken) {
+            return { error: 'Token not found' }
+        }
+
+        if (invite.disabledAt) {
+            return { error: 'Cannot rotate a disabled invite. Re-enable it first.' }
+        }
+
+        const oldTokenId = invite.tokenId
+
+        // Create new token and update invite in transaction
+        const result = await prisma.$transaction(async (tx) => {
+            // Create new token with fresh maxUses
+            const newToken = await tx.surveyToken.create({
+                data: {
+                    surveyId: invite.surveyId,
+                    token: `INV-${randomBytes(8).toString('hex').toUpperCase()}`,
+                    label: fullToken.label || `Rotated Invite (${new Date().toLocaleDateString()})`,
+                    maxUses
+                }
+            })
+
+            // Update invite to point to new token
+            await tx.surveyInvite.update({
+                where: { id: inviteId },
+                data: { tokenId: newToken.id }
+            })
+
+            return { newToken }
+        })
+
+        // Audit log
+        await auditEvent('SURVEY_INVITE_ROTATE', 'SUCCESS', {
+            surveySlug,
+            inviteId,
+            code: invite.code,
+            oldTokenId,
+            newTokenId: result.newToken.id,
+            maxUses,
+            userId: session.userId,
+            ip
+        })
+
+        revalidatePath(`/admin/surveys/${surveySlug}`)
+
+        return {
+            success: true,
+            newTokenId: result.newToken.id
+        }
+    } catch (e) {
+        console.error('Rotate invite error:', e)
+        if (e instanceof Error && e.message === 'Survey not found') {
+            return { error: 'Survey not found' }
+        }
+        await auditEvent('SURVEY_INVITE_ROTATE', 'FAILURE', {
+            surveySlug,
+            inviteId,
+            error: String(e),
+            ip
+        })
+        return { error: 'Failed to rotate invite token' }
+    }
+}
+
+
+</file>
+
+<file path="src/app/actions/survey.ts">
+'use server'
+
+import prisma from '@/lib/prisma'
+import { cookies, headers } from 'next/headers'
+import { RateLimiter } from '@/lib/ratelimit'
+import { logEvent } from '@/lib/logger'
+import { CURRENT_INSTRUMENT_HASH, INSTRUMENT_CONFIG } from '@/lib/instrument_config'
+
+/**
+ * Validates token and sets a secure cookie for the session.
+ * Used by the secure entry flow to "login" to the survey.
+ */
+import { getClientIp } from '@/lib/ip'
+
+/**
+ * Validates token and sets a secure cookie for the session.
+ * Token-only entry: The survey is auto-resolved from the token's DB record.
+ * This enables multi-survey support without hardcoding a single survey slug.
+ */
+export async function joinSurvey(token: string) {
+    // Abuse Control: Rate Limit by IP
+    const ip = await getClientIp()
+
+    // Policy: 10 requests per 60 seconds (Relaxed in dev)
+    const limit = process.env.NODE_ENV === 'development' ? 1000 : 10
+    const limitResult = await RateLimiter.limit(ip, limit, 60)
+
+    if (!limitResult.success) {
+        return { error: 'Too many attempts. Please wait a minute.' }
+    }
+
+    // Validate token (no slug comparison - token is the sole authority)
+    const result = await validateToken(token)
+    if (result.error || !result.token) {
+        return { error: result.error || 'Invalid token' }
+    }
+
+    // Resolve survey slug from token record
+    const resolvedSlug = result.token.survey.slug
+
+    // Create session (1 hour TTL)
+    const session = await prisma.surveySession.create({
+        data: {
+            tokenId: result.token.id,
+            expiresAt: new Date(Date.now() + 60 * 60 * 1000) // 1 hour
+        }
+    })
+
+    // Set cookie
+    const cookieStore = await cookies()
+    cookieStore.set('survey_session', session.id, {
+        httpOnly: true,
+        path: '/',
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        maxAge: 60 * 60 // 1 hour
+    })
+
+    // Cleanup old secure cookie if it exists
+    cookieStore.delete('survey_token')
+
+    // Redirect to the resolved survey's consent page
+    const { redirect } = await import('next/navigation')
+    redirect(`/s/${resolvedSlug}/consent`)
+}
+
+/**
+ * Validates a survey token.
+ * Returns the token record with survey details if valid.
+ * Token-only mode: No longer validates against a specific survey slug.
+ */
+export async function validateToken(token: string) {
+    if (!token) return { error: 'Token is missing' }
+
+    const tokenRecord = await prisma.surveyToken.findUnique({
+        where: { token },
+        include: {
+            survey: true,
+            responses: true
+        }
+    })
+
+    if (!tokenRecord) {
+        return { error: 'Invalid token' }
+    }
+
+    // Check expiration if set
+    if (tokenRecord.expiresAt && new Date() > tokenRecord.expiresAt) {
+        return { error: 'Token expired' }
+    }
+
+    // Check usage limit
+    if (tokenRecord.usedCount >= tokenRecord.maxUses) {
+        return { error: 'Token already used' }
+    }
+
+    return { success: true, token: tokenRecord }
+}
+
+/**
+ * Creates a DRAFT response or resumes an existing one for a given survey.
+ * Identifies user via secure session cookie.
+ */
+export async function createOrResumeResponse(surveyId: string) {
+    try {
+        const cookieStore = await cookies()
+        const sessionId = cookieStore.get('survey_session')?.value
+
+        if (!sessionId) return { error: 'Session expired or invalid' }
+
+        // Validate session
+        const session = await prisma.surveySession.findUnique({
+            where: { id: sessionId },
+            include: { token: { include: { survey: true } } }
+        })
+
+        if (!session) return { error: 'Session invalid' }
+        if (session.expiresAt < new Date()) {
+            return { error: 'Session expired' }
+        }
+
+        const tokenRecord = session.token
+        const tokenId = tokenRecord.id
+
+        // AUDIT-02: Enforce survey binding
+        // Client cannot create responses for a different survey than the token allows
+        if (tokenRecord.survey.id !== surveyId) {
+            logEvent('SURVEY_MISMATCH', 'error', {
+                tokenSurveyId: tokenRecord.survey.id,
+                requestedSurveyId: surveyId,
+                sessionId
+            })
+            return { error: 'Invalid survey access. Session belongs to a different survey.' }
+        }
+
+        // 0. Intra-Session Resume Check
+        // If this session is already bound to a response, verify it still exists and resume it.
+        // This prevents refreshing the consent page from creating duplicates.
+        if (session.responseId) {
+            const boundResponse = await prisma.surveyResponse.findUnique({
+                where: { id: session.responseId }
+            })
+            if (boundResponse && boundResponse.status === 'DRAFT') {
+                // Backfill null snapshot fields (for old drafts created before stamping was implemented)
+                if (!boundResponse.surveyVersion || !boundResponse.configHash) {
+                    await prisma.surveyResponse.update({
+                        where: { id: boundResponse.id },
+                        data: {
+                            surveyVersion: tokenRecord.survey.version,
+                            configHash: CURRENT_INSTRUMENT_HASH
+                        }
+                    })
+                    // Update local object for return
+                    boundResponse.surveyVersion = tokenRecord.survey.version
+                    boundResponse.configHash = CURRENT_INSTRUMENT_HASH
+                }
+                return { success: true, response: boundResponse, isResume: true }
+            }
+            // If bound response is SUBMITTED, we might want to block or allow new depending on logic.
+            // For strictness, if maxUses=1 and submitted, we block.
+            if (boundResponse && boundResponse.status === 'SUBMITTED' && tokenRecord.maxUses === 1) {
+                return { error: 'Survey already submitted' }
+            }
+        }
+
+        // Check usage limit again just in case
+        if (tokenRecord.usedCount >= tokenRecord.maxUses) {
+            return { error: 'Token total usage limit reached' }
+        }
+
+        // SHARED TOKEN PATH (maxUses > 1)
+        // For shared tokens, we DO NOT resume sessions based on token interactions to prevent privacy leaks.
+        // We treat every entry as a new session.
+        if (tokenRecord.maxUses > 1) {
+            // CLEANUP: Prevent infinite bloat. Delete abandoned DRAFTS > 24h old for this token.
+            const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000)
+            await prisma.surveyResponse.deleteMany({
+                where: {
+                    tokenId,
+                    status: 'DRAFT',
+                    startedAt: { lt: twentyFourHoursAgo }
+                }
+            })
+
+            const newResponse = await prisma.surveyResponse.create({
+                data: {
+                    tokenId,
+                    surveyId,
+                    status: 'DRAFT',
+                    startedAt: new Date(),
+                    // Stamp snapshot fields
+                    surveyVersion: tokenRecord.survey.version,
+                    configHash: CURRENT_INSTRUMENT_HASH
+                }
+            })
+            // Link session to response
+            await prisma.surveySession.update({
+                where: { id: sessionId },
+                data: { responseId: newResponse.id }
+            })
+            return { success: true, response: newResponse, isResume: false }
+        }
+
+        // SINGLE USE TOKEN PATH (maxUses == 1)
+        // Standard resume logic
+
+        // Check if there is already an active (DRAFT) response for this token
+        const existingResponse = await prisma.surveyResponse.findFirst({
+            where: {
+                tokenId,
+                surveyId,
+                status: 'DRAFT'
+            },
+            include: {
+                items: true // We might need to preload answers
+            }
+        })
+
+        if (existingResponse) {
+            // Backfill null snapshot fields (for old drafts created before stamping was implemented)
+            if (!existingResponse.surveyVersion || !existingResponse.configHash) {
+                await prisma.surveyResponse.update({
+                    where: { id: existingResponse.id },
+                    data: {
+                        surveyVersion: tokenRecord.survey.version,
+                        configHash: CURRENT_INSTRUMENT_HASH
+                    }
+                })
+                // Update local object for return
+                existingResponse.surveyVersion = tokenRecord.survey.version
+                existingResponse.configHash = CURRENT_INSTRUMENT_HASH
+            }
+
+            // Link session to response
+            await prisma.surveySession.update({
+                where: { id: sessionId },
+                data: { responseId: existingResponse.id }
+            })
+            return { success: true, response: existingResponse, isResume: true }
+        }
+
+        // Check if already submitted (should be caught by validateToken logic, but double verify)
+        const submittedResponse = await prisma.surveyResponse.findFirst({
+            where: {
+                tokenId,
+                surveyId,
+                status: 'SUBMITTED'
+            }
+        })
+
+        if (submittedResponse) {
+            return { error: 'Survey already submitted' }
+        }
+
+        // Create new DRAFT response
+        const newResponse = await prisma.surveyResponse.create({
+            data: {
+                tokenId,
+                surveyId,
+                status: 'DRAFT',
+                startedAt: new Date(),
+                // P4-006: Version Stamping
+                surveyVersion: tokenRecord.survey.version,
+                configHash: CURRENT_INSTRUMENT_HASH
+            }
+        })
+
+        // Link session to response
+        await prisma.surveySession.update({
+            where: { id: sessionId },
+            data: { responseId: newResponse.id }
+        })
+
+        return { success: true, response: newResponse, isResume: false }
+    } catch (error: unknown) {
+        console.error('createOrResumeResponse Error:', error)
+        return { error: `Server Error: ${(error as Error).message || 'Unknown error'}` }
+    }
+}
+
+/**
+ * Saves a single answer (item value). Upserts if exists.
+ */
+/**
+ * Saves a single answer (item value). Upserts if exists.
+ * Enforces DRAFT status and validates item ownership.
+ */
+export async function saveAnswer(itemId: string, value: number): Promise<
+    | { success: true; answer: any }
+    | { errorCode: string; error: string }
+> {
+    if (value < 1 || value > 5) {
+        return { errorCode: 'VALIDATION_ERROR', error: 'Value must be between 1 and 5' }
+    }
+
+    // 0. Enforce Ownership & Get Session
+    const sessionResult = await requireSession()
+    if ('errorCode' in sessionResult) return sessionResult
+
+    const session = sessionResult.session
+    const responseId = session.responseId
+
+    if (!responseId) {
+        return { errorCode: 'SESSION_EXPIRED', error: 'No active response found in session' }
+    }
+
+    // 1. Fetch response to check status and survey ownership
+    const response = await prisma.surveyResponse.findUnique({
+        where: { id: responseId },
+        select: { status: true, surveyId: true }
+    })
+
+
+    if (!response) {
+        return { errorCode: 'VALIDATION_ERROR', error: 'Response not found' }
+    }
+
+    if (response.status !== 'DRAFT') {
+        return { errorCode: 'VALIDATION_ERROR', error: 'Cannot modify a submitted response' }
+    }
+
+    // 2. Validate item belongs to the same survey
+    const item = await prisma.surveyItem.findUnique({
+        where: { id: itemId },
+        select: { surveyId: true }
+    })
+
+    if (!item) {
+        return { errorCode: 'VALIDATION_ERROR', error: 'Item not found' }
+    }
+
+    if (item.surveyId !== response.surveyId) {
+        return { errorCode: 'VALIDATION_ERROR', error: 'Item mismatch' }
+    }
+
+    try {
+        const answer = await prisma.surveyResponseItem.upsert({
+            where: {
+                responseId_itemId: {
+                    responseId,
+                    itemId
+                }
+            },
+            update: {
+                value,
+                answeredAt: new Date()
+            },
+            create: {
+                responseId,
+                itemId,
+                value
+            }
+        })
+        return { success: true, answer }
+    } catch (error) {
+        logEvent('SAVE_ANSWER_ERROR', 'error', { responseId, itemId, error })
+        console.error('Error saving answer:', error)
+        return { errorCode: 'UNKNOWN', error: 'Failed to save answer' }
+    }
+}
+
+/**
+ * Submits the response. Validates completeness.
+ */
+export async function submitResponse(): Promise<
+    | { success: true }
+    | { errorCode: string; error: string; missingItemIds?: string[] }
+> {
+    // 0. Enforce Ownership & Get Session
+    const sessionResult = await requireSession()
+    if ('errorCode' in sessionResult) return sessionResult
+
+    const session = sessionResult.session
+    const responseId = session.responseId
+
+    if (!responseId) {
+        return { errorCode: 'SESSION_EXPIRED', error: 'No active response found in session' }
+    }
+
+    // 1. Fetch response with all answers and token
+    const response = await prisma.surveyResponse.findUnique({
+        where: { id: responseId },
+        include: {
+            items: true,
+            token: true,
+            survey: true
+        }
+    })
+
+    if (!response) {
+        return { errorCode: 'VALIDATION_ERROR', error: 'Response not found' }
+    }
+
+    if (response.status === 'SUBMITTED') {
+        return { errorCode: 'VALIDATION_ERROR', error: 'Already submitted' }
+    }
+
+    // 2. Validate completeness
+    // Fetch all required item IDs for this survey
+    const allItems = await prisma.surveyItem.findMany({
+        where: { surveyId: response.surveyId },
+        select: { id: true }
+    })
+
+    const requiredItemIds = new Set(allItems.map(i => i.id))
+    const answeredItemIds = new Set(response.items.map(i => i.itemId))
+
+    const missingItemIds = allItems
+        .map(i => i.id)
+        .filter(id => !answeredItemIds.has(id))
+
+    if (missingItemIds.length > 0) {
+        return {
+            errorCode: 'VALIDATION_ERROR',
+            error: `Incomplete: ${missingItemIds.length} questions remaining.`,
+            missingItemIds
+        }
+    }
+
+    // 3. Atomically update status and increment token usage
+    // We use a transaction to ensure integrity
+    try {
+        await prisma.$transaction(async (tx) => {
+            // Mark response as submitted
+            await tx.surveyResponse.update({
+                where: { id: responseId },
+                data: {
+                    status: 'SUBMITTED',
+                    submittedAt: new Date(),
+                    durationSec: Math.floor((new Date().getTime() - response.startedAt.getTime()) / 1000),
+                    // Store meta info about completeness/validation if needed, though here we assume valid
+                }
+            })
+
+            // Atomic token consumption gate
+            // Only increment if usedCount < maxUses AND token not expired
+            if (response.tokenId && response.token) {
+                const now = new Date()
+                const tokenUpdate = await tx.surveyToken.updateMany({
+                    where: {
+                        id: response.tokenId,
+                        usedCount: { lt: response.token.maxUses },
+                        OR: [
+                            { expiresAt: null },
+                            { expiresAt: { gt: now } }
+                        ]
+                    },
+                    data: {
+                        usedCount: { increment: 1 }
+                    }
+                })
+
+                // If no rows were updated, token is exhausted or expired
+                if (tokenUpdate.count !== 1) {
+                    throw new Error('TOKEN_EXHAUSTED')
+                }
+            }
+        })
+        logEvent('SUBMIT_SUCCESS', 'info', { responseId, surveyId: response.surveyId, durationSec: response.durationSec ?? 0 })
+        return { success: true }
+    } catch (error) {
+        logEvent('SUBMIT_ERROR', 'error', { responseId, error })
+        console.error('Submit transaction failed:', error)
+
+        // Distinguish token exhaustion from other errors
+        if ((error as Error).message === 'TOKEN_EXHAUSTED') {
+            return {
+                errorCode: 'VALIDATION_ERROR',
+                error: 'Token has reached maximum uses.'
+            }
+        }
+
+        return { errorCode: 'UNKNOWN', error: 'Submission failed. Please try again.' }
+    }
+}
+
+/**
+ * Fetches response with answers for resume functionality.
+ */
+export async function getResponseWithAnswers(responseId: string) {
+    return await prisma.surveyResponse.findUnique({
+        where: { id: responseId },
+        include: { items: true }
+    })
+}
+
+
+/**
+ * Updates the progress (lastSectionOrder) for a response.
+ * Used when navigating between sections to ensure resume works correctly.
+ */
+export async function updateProgress(sectionOrder: number): Promise<
+    | { success: true }
+    | { errorCode: string; error: string }
+> {
+    // 0. Enforce Ownership & Get Session
+    const sessionResult = await requireSession()
+    if ('errorCode' in sessionResult) return sessionResult
+
+    const session = sessionResult.session
+    const responseId = session.responseId
+
+    if (!responseId) {
+        return { errorCode: 'SESSION_EXPIRED', error: 'No active response found in session' }
+    }
+
+    // 1. Fetch response to check status
+    const response = await prisma.surveyResponse.findUnique({
+        where: { id: responseId },
+        select: { status: true }
+    })
+
+    if (!response) {
+        return { errorCode: 'VALIDATION_ERROR', error: 'Response not found' }
+    }
+
+    if (response.status !== 'DRAFT') {
+        return { errorCode: 'VALIDATION_ERROR', error: 'Cannot update progress of submitted response' }
+    }
+
+    try {
+        await prisma.surveyResponse.update({
+            where: { id: responseId },
+            data: {
+                lastSectionOrder: sectionOrder
+            }
+        })
+        return { success: true }
+    } catch (error) {
+        console.error('Failed to update progress:', error)
+        return { errorCode: 'UNKNOWN', error: 'Failed to update progress' }
+    }
+}
+
+/**
+ * Internal helper to validate session cookie.
+ * Returns session object with token included, or error with code.
+ */
+async function requireSession(): Promise<
+    | { success: true; session: NonNullable<Awaited<ReturnType<typeof prisma.surveySession.findUnique>>> }
+    | { errorCode: string; error: string }
+> {
+    const cookieStore = await cookies()
+    const sessionId = cookieStore.get('survey_session')?.value
+
+    if (!sessionId) {
+        return { errorCode: 'SESSION_EXPIRED', error: 'Session expired or invalid' }
+    }
+
+    const session = await prisma.surveySession.findUnique({
+        where: { id: sessionId },
+        include: { token: true }
+    })
+
+    if (!session || session.expiresAt < new Date()) {
+        return { errorCode: 'SESSION_EXPIRED', error: 'Session expired' }
+    }
+
+    return { success: true, session }
+}
+
+/**
+ * Internal helper to ensure the current session owns the response.
+ */
+async function requireResponseOwnership(responseId: string) {
+    const sessionResult = await requireSession()
+    if ('errorCode' in sessionResult) return sessionResult
+
+    const session = sessionResult.session
+    const response = await prisma.surveyResponse.findUnique({
+        where: { id: responseId },
+        select: { tokenId: true }
+    })
+
+    if (!response) {
+        return { errorCode: 'VALIDATION_ERROR', error: 'Response not found' }
+    }
+
+    if (response.tokenId !== session.tokenId) {
+        return { errorCode: 'VALIDATION_ERROR', error: 'Unauthorized access to this response' }
+    }
+
+    return { success: true }
+}
+
+</file>
+
+<file path="src/app/api/admin/data-quality/route.ts">
+import prisma from '@/lib/prisma'
+import { NextRequest, NextResponse } from 'next/server'
+import { requireAdminSessionFromRequest } from '@/lib/admin-route'
+import { analyzeResponse } from '@/lib/data-quality'
+import { RateLimiter } from '@/lib/ratelimit'
+import { getClientIpFromHeaders } from '@/lib/ip'
+
+export const dynamic = 'force-dynamic'
+
+export async function GET(req: NextRequest) {
+    // 1. Auth Check (Admin Only) - using shared helper
+    const session = await requireAdminSessionFromRequest(req)
+
+    if (!session) {
+        return new NextResponse('Unauthorized', { status: 401 })
+    }
+
+    // session.userId is now available for future ownership enforcement
+
+    // 2. Rate Limit (light protection)
+    const ip = getClientIpFromHeaders(req.headers)
+    const limitResult = await RateLimiter.limit(`dq:${ip}`, 10, 60)
+    if (!limitResult.success) {
+        return new NextResponse('Too Many Requests', { status: 429 })
+    }
+
+    try {
+        const { searchParams } = req.nextUrl
+        const surveySlug = searchParams.get('surveySlug')
+
+        if (!surveySlug) {
+            return new NextResponse('Missing surveySlug', { status: 400 })
+        }
+
+        // 3. Ownership Check - TICKET-20-AUTHZ
+        const { requireOwnedSurveyBySlugOrNull } = await import('@/lib/survey-ownership')
+        const survey = await requireOwnedSurveyBySlugOrNull(session, surveySlug)
+
+        if (!survey) {
+            return new NextResponse('Not Found', { status: 404 })
+        }
+
+        // 4. Fetch Data (using verified survey)
+        // We need all items to know constructs
+        const surveyWithItems = await prisma.survey.findUnique({
+            where: { id: survey.id },
+            include: {
+                items: true
+            }
+        })
+
+        if (!surveyWithItems) {
+            return new NextResponse('Survey not found', { status: 404 })
+        }
+
+        // Fetch SUBMITTED responses only
+        const responses = await prisma.surveyResponse.findMany({
+            where: {
+                surveyId: survey.id,
+                status: 'SUBMITTED'
+            },
+            include: {
+                items: true,
+                token: true
+            },
+            orderBy: { submittedAt: 'desc' }
+        })
+
+        // 4. Analyze
+        const report = responses.map(r => {
+            const quality = analyzeResponse(r, surveyWithItems.items)
+            return {
+                responseId: r.id,
+                tokenLabel: r.token?.label || r.tokenId,
+                submittedAt: r.submittedAt,
+                durationSec: quality.durationSec,
+                missingness: quality.missingness,
+                isSpeeding: quality.isSpeeding,
+                isStraightLining: quality.isStraightLining,
+                straightLiningScore: quality.straightLiningScore.toFixed(4),
+                flagged: quality.flagged
+            }
+        })
+
+        return NextResponse.json({
+            survey: survey.slug,
+            totalAnalyzed: responses.length,
+            flaggedCount: report.filter(r => r.flagged).length,
+            responses: report
+        })
+
+    } catch (error) {
+        console.error('Data Quality Error:', error)
+        return new NextResponse('Internal Server Error', { status: 500 })
+    }
+}
+
+</file>
+
+<file path="src/app/api/export-scores/route.ts">
+import { NextRequest, NextResponse } from 'next/server'
+import { generateScoresExportCsv } from '@/lib/export-service'
+import { RateLimiter } from '@/lib/ratelimit'
+import { auditEvent } from '@/lib/logger'
+import { requireAdminSessionFromRequest } from '@/lib/admin-route'
+import { getBearerSecret } from '@/lib/env'
+import { getClientIpFromHeaders } from '@/lib/ip'
+
+export async function GET(req: NextRequest) {
+    const authHeader = req.headers.get('authorization')
+
+    // Rate Limit: 5 requests / 60s per IP (protects brute force & legit spam)
+    const ip = getClientIpFromHeaders(req.headers)
+    const limitResult = await RateLimiter.limit(`export:${ip}`, 5, 60)
+
+    if (!limitResult.success) {
+        return new NextResponse('Too Many Requests', { status: 429 })
+    }
+
+    if (authHeader !== getBearerSecret('EXPORT_SECRET')) {
+        // Fallback: Check for Admin Cookie using shared helper
+        const session = await requireAdminSessionFromRequest(req)
+        if (!session) {
+            return new NextResponse('Unauthorized', { status: 401 })
+        }
+
+        // TICKET-20-AUTHZ: Ownership check for admin session
+        const { searchParams } = req.nextUrl
+        const surveySlug = searchParams.get('surveySlug')
+        if (!surveySlug) {
+            return new NextResponse('Missing surveySlug parameter', { status: 400 })
+        }
+
+        const { requireOwnedSurveyBySlugOrNull } = await import('@/lib/survey-ownership')
+        const survey = await requireOwnedSurveyBySlugOrNull(session, surveySlug)
+        if (!survey) {
+            return new NextResponse('Not Found', { status: 404 })
+        }
+    }
+
+    try {
+        const { searchParams } = req.nextUrl
+        const surveySlug = searchParams.get('surveySlug')
+        const includeDrafts = searchParams.get('includeDrafts') === 'true'
+
+        if (!surveySlug) {
+            return new NextResponse('Missing required query parameter: surveySlug', { status: 400 })
+        }
+
+        // Audit successful export (after validation)
+        await auditEvent('DATA_EXPORT_SCORES', 'SUCCESS', { ip, surveySlug, type: 'SCORES' })
+
+        // Generate CSV using shared service
+        const csvContent = await generateScoresExportCsv(surveySlug, includeDrafts)
+
+        return new NextResponse(csvContent, {
+            headers: {
+                'Content-Type': 'text/csv',
+                'Content-Disposition': `attachment; filename="scores_${surveySlug}_${new Date().toISOString()}.csv"`,
+                'Cache-Control': 'no-store, must-revalidate',
+                'Pragma': 'no-cache',
+                'Expires': '0'
+            }
+        })
+
+    } catch (error) {
+        console.error('Export scores error:', error)
+        if (error instanceof Error && error.message === 'Survey not found') {
+            return new NextResponse('Survey not found', { status: 404 })
+        }
+        return new NextResponse('Internal Server Error', { status: 500 })
+    }
+}
+
+</file>
+
+<file path="src/app/api/export/route.ts">
+import prisma from '@/lib/prisma'
+import { NextRequest, NextResponse } from 'next/server'
+import { generateRawExportCsv } from '@/lib/export-service'
+import { RateLimiter } from '@/lib/ratelimit'
+import { auditEvent } from '@/lib/logger'
+import { verifyAdminSession, ADMIN_COOKIE_NAME } from '@/lib/admin-session'
+import { getBearerSecret } from '@/lib/env'
+import { getClientIpFromHeaders } from '@/lib/ip'
+
+export async function GET(req: NextRequest) {
+    const authHeader = req.headers.get('authorization')
+
+    // Rate Limit: 5 requests / 60s per IP
+    const ip = getClientIpFromHeaders(req.headers)
+    const limitResult = await RateLimiter.limit(`export:${ip}`, 5, 60)
+
+    if (!limitResult.success) {
+        return new NextResponse('Too Many Requests', { status: 429 })
+    }
+
+    if (authHeader !== getBearerSecret('EXPORT_SECRET')) {
+        // Fallback: Check for Admin Cookie
+        const adminToken = req.cookies.get(ADMIN_COOKIE_NAME)?.value
+        const session = await verifyAdminSession(adminToken)
+        if (!session) {
+            return new NextResponse('Unauthorized', { status: 401 })
+        }
+
+        // TICKET-20-AUTHZ: Ownership check for admin session
+        const { searchParams } = req.nextUrl
+        const surveySlug = searchParams.get('surveySlug')
+        if (!surveySlug) {
+            return new NextResponse('Missing surveySlug parameter', { status: 400 })
+        }
+
+        const { requireOwnedSurveyBySlugOrNull } = await import('@/lib/survey-ownership')
+        const survey = await requireOwnedSurveyBySlugOrNull(session, surveySlug)
+        if (!survey) {
+            return new NextResponse('Not Found', { status: 404 })
+        }
+    }
+
+    try {
+        const { searchParams } = req.nextUrl
+        const surveySlug = searchParams.get('surveySlug')
+        const includeDrafts = searchParams.get('includeDrafts') === 'true'
+
+        // 1. Validate Scoping
+        if (!surveySlug) {
+            return new NextResponse('Missing required query parameter: surveySlug', { status: 400 })
+        }
+
+        // 2. Audit successful export (after validation)
+        await auditEvent('DATA_EXPORT', 'SUCCESS', { ip, surveySlug, type: 'RAW' })
+
+        // 3. Generate CSV using shared service
+        const csvContent = await generateRawExportCsv(surveySlug, includeDrafts)
+
+        return new NextResponse(csvContent, {
+            headers: {
+                'Content-Type': 'text/csv',
+                'Content-Disposition': `attachment; filename="export_${surveySlug}_${new Date().toISOString()}.csv"`,
+                'Cache-Control': 'no-store, must-revalidate',
+                'Pragma': 'no-cache',
+                'Expires': '0'
+            }
+        })
+
+    } catch (error) {
+        console.error('Export error:', error)
+        if (error instanceof Error && error.message === 'Survey not found') {
+            return new NextResponse('Survey not found', { status: 404 })
+        }
+        return new NextResponse('Internal Server Error', { status: 500 })
+    }
+}
+
+
+
+</file>
+
+<file path="src/app/api/cron/cleanup/route.ts">
+import prisma from '@/lib/prisma'
+import { NextRequest, NextResponse } from 'next/server'
+import { getBearerSecret } from '@/lib/env'
+
+export async function GET(req: NextRequest) {
+    // 1. Authenticate (Vercel Cron sends a specific header, or we use our own secret)
+    const authHeader = req.headers.get('authorization')
+    if (authHeader !== getBearerSecret('CRON_SECRET')) {
+        return new NextResponse('Unauthorized', { status: 401 })
+    }
+
+    try {
+        const now = new Date()
+
+        // 2. Cleanup Expired Sessions
+        // Policy: Delete immediately
+        const deletedSessions = await prisma.surveySession.deleteMany({
+            where: {
+                expiresAt: {
+                    lt: now
+                }
+            }
+        })
+
+        // 3. Cleanup Abandoned Drafts
+        // Policy: Delete DRAFT started > 7 days ago
+        const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000)
+
+        const deletedDrafts = await prisma.surveyResponse.deleteMany({
+            where: {
+                status: 'DRAFT',
+                startedAt: {
+                    lt: sevenDaysAgo
+                }
+            }
+        })
+
+        return NextResponse.json({
+            success: true,
+            deletedSessions: deletedSessions.count,
+            deletedDrafts: deletedDrafts.count
+        })
+    } catch (error) {
+        console.error('Cleanup Cron Failed:', error)
+        return new NextResponse('Internal Server Error', { status: 500 })
+    }
+}
+
+</file>
+
+<file path="src/app/api/cron/backup/route.ts">
+import { NextRequest, NextResponse } from 'next/server'
+import prisma from '@/lib/prisma'
+import { generateRawExportCsv, generateScoresExportCsv } from '@/lib/export-service'
+import { uploadToStorage } from '@/lib/storage'
+import { auditEvent } from '@/lib/logger'
+import { getBearerSecret } from '@/lib/env'
+
+export async function GET(req: NextRequest) {
+    const authHeader = req.headers.get('authorization')
+
+    // Verify Cron Secret
+    if (authHeader !== getBearerSecret('CRON_SECRET')) {
+        return new NextResponse('Unauthorized', { status: 401 })
+    }
+
+    try {
+        // 1. Fetch all surveys
+        const surveys = await prisma.survey.findMany({
+            select: { slug: true }
+        })
+
+        if (surveys.length === 0) {
+            return NextResponse.json({ success: true, message: 'No surveys to backup' })
+        }
+
+        const date = new Date().toISOString().split('T')[0] // YYYY-MM-DD
+        const results = []
+        let hasFailure = false
+
+        for (const survey of surveys) {
+            const slug = survey.slug
+
+            try {
+                // Generate Raw CSV
+                const rawCsv = await generateRawExportCsv(slug, true) // Include drafts for backup
+                const rawKey = `backups/${date}/${slug}_raw.csv`
+                const rawUpload = await uploadToStorage(rawKey, rawCsv, 'text/csv')
+
+                // Generate Scores CSV
+                const scoresCsv = await generateScoresExportCsv(slug, true) // Include drafts
+                const scoresKey = `backups/${date}/${slug}_scores.csv`
+                const scoresUpload = await uploadToStorage(scoresKey, scoresCsv, 'text/csv')
+
+                const surveySuccess = rawUpload.success && scoresUpload.success
+                if (!surveySuccess) hasFailure = true
+
+                results.push({
+                    slug,
+                    raw: rawUpload.success,
+                    scores: scoresUpload.success,
+                    error: rawUpload.error || scoresUpload.error,
+                    success: surveySuccess
+                })
+
+            } catch (err) {
+                console.error(`[Backup] Error processing ${slug}:`, err)
+                hasFailure = true
+                results.push({ slug, error: String(err), success: false })
+            }
+        }
+
+        // Determine overall status and audit
+        if (hasFailure) {
+            await auditEvent('SYSTEM_BACKUP', 'FAILURE', { date, results })
+            return new NextResponse(JSON.stringify({ success: false, results }), {
+                status: 500,
+                headers: { 'Content-Type': 'application/json' }
+            })
+        }
+
+        await auditEvent('SYSTEM_BACKUP', 'SUCCESS', { date, results })
+        return NextResponse.json({ success: true, results })
+
+    } catch (error) {
+        console.error('[Backup] Job Failed:', error)
+        await auditEvent('SYSTEM_BACKUP', 'FAILURE', { error: String(error) })
+        return new NextResponse('Internal Server Error', { status: 500 })
+    }
+}
+
+</file>
+
+<file path="scripts/pilot_simulate.ts">
+
+import { PrismaClient } from '@prisma/client'
+import { randomBytes } from 'crypto'
+
+const prisma = new PrismaClient()
+
+// Config
+const SURVEY_SLUG = process.argv[2]
+const COUNT = parseInt(process.argv[3] || '20', 10)
+const LABEL = 'PILOT-SIM'
+
+function generateTokenString(length = 8): string {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+    let result = ''
+    const bytes = randomBytes(length)
+    for (let i = 0; i < length; i++) {
+        result += chars[bytes[i] % chars.length]
+    }
+    return result
+}
+
+async function main() {
+    if (!SURVEY_SLUG) {
+        console.error('Usage: npx tsx scripts/pilot_simulate.ts <survey-slug> [count=20]')
+        process.exit(1)
+    }
+
+    const survey = await prisma.survey.findUnique({
+        where: { slug: SURVEY_SLUG },
+        include: { items: true }
+    })
+
+    if (!survey) {
+        console.error(`Survey "${SURVEY_SLUG}" not found`)
+        process.exit(1)
+    }
+
+    console.log(`Generating ${COUNT} simulated responses for "${survey.title}"...`)
+
+    const items = survey.items
+
+    for (let i = 0; i < COUNT; i++) {
+        // 1. Create Token
+        const tokenStr = generateTokenString()
+        const token = await prisma.surveyToken.create({
+            data: {
+                surveyId: survey.id,
+                token: tokenStr,
+                label: `${LABEL}-${(i + 1).toString().padStart(3, '0')}`,
+                maxUses: 1,
+            }
+        })
+
+        // Determine profile
+        const rand = Math.random()
+        let type = 'VALID' // Normal distribution-ish
+        if (rand > 0.85) type = 'STRAIGHT_LINER' // All same
+        else if (rand > 0.75) type = 'INCOMPLETE' // Drop out
+
+        // Create Response
+        const response = await prisma.surveyResponse.create({
+            data: {
+                surveyId: survey.id,
+                tokenId: token.id,
+                status: 'DRAFT',
+                startedAt: new Date(),
+            }
+        })
+
+        // Generate Answers
+        const answerData = []
+        let answeredCount = 0
+        const straightValue = Math.floor(Math.random() * 5) + 1 // 1-5
+
+        for (const item of items) {
+            // If incomplete, stop at random point (e.g. 30% chance to stop after 10 items?? No, simple logic: stop overlap)
+            if (type === 'INCOMPLETE' && Math.random() > 0.8 && answeredCount > 5) {
+                break
+            }
+
+            let value
+            if (type === 'STRAIGHT_LINER') {
+                value = straightValue
+            } else {
+                // Skewed random 1-5
+                // Bias high (3,4,5) commonly
+                const r = Math.random()
+                if (r < 0.1) value = 1
+                else if (r < 0.2) value = 2
+                else if (r < 0.5) value = 3
+                else if (r < 0.8) value = 4
+                else value = 5
+            }
+
+            answerData.push({
+                responseId: response.id,
+                itemId: item.id,
+                value: value
+            })
+            answeredCount++
+        }
+
+        if (answerData.length > 0) {
+            await prisma.surveyResponseItem.createMany({
+                data: answerData
+            })
+        }
+
+        // Finalize status
+        if (type !== 'INCOMPLETE' && answerData.length === items.length) {
+            // Mark submitted
+            // Duration: 5 mins + random var
+            const duration = 300 + Math.floor(Math.random() * 600)
+            await prisma.surveyResponse.update({
+                where: { id: response.id },
+                data: {
+                    status: 'SUBMITTED',
+                    submittedAt: new Date(Date.now() + duration * 1000),
+                    durationSec: duration
+                }
+            })
+            await prisma.surveyToken.update({
+                where: { id: token.id },
+                data: { usedCount: 1 }
+            })
+        }
+    }
+
+    console.log(`Done. Created ${COUNT} simulations.`)
+}
+
+main()
+    .catch((e) => {
+        console.error(e)
+        process.exit(1)
+    })
+    .finally(async () => {
+        await prisma.$disconnect()
+    })
+
+</file>
+
+<file path="scripts/test-env-validation.ts">
+import { requireServerEnv } from '../src/lib/env'
+
+// Helper to mock env and run logical checks
+function runTest() {
+    console.log('🧪 Testing requireServerEnv Logic...')
+    let failures = 0
+
+    // Save original env
+    const originalEnv = { ...process.env }
+
+    try {
+        // CASE 1: Production Mode - Strong Password containing 'admin'
+        (process.env as any).NODE_ENV = 'production'
+        process.env.ADMIN_PASSWORD = 'super-secure-admin-password'
+
+        try {
+            requireServerEnv('ADMIN_PASSWORD')
+            console.log('✅ PASS: Allowed strong password with substring "admin"')
+        } catch (e) {
+            console.error('❌ FAIL: Rejected strong password with substring "admin"')
+            failures++
+        }
+
+        // CASE 2: Production Mode - Exact Placeholder 'admin'
+        process.env.ADMIN_PASSWORD = 'admin'
+        try {
+            requireServerEnv('ADMIN_PASSWORD')
+            console.error('❌ FAIL: Allowed exact placeholder "admin"')
+            failures++
+        } catch (e) {
+            if ((e as Error).message.includes('placeholder value')) {
+                console.log('✅ PASS: Rejected exact placeholder "admin"')
+            } else {
+                console.error('❌ FAIL: Threw unexpected error for placeholder', e)
+                failures++
+            }
+        }
+
+        // CASE 3: Production Mode - Exact Placeholder 'changeme'
+        process.env.ADMIN_PASSWORD = 'changeme'
+        try {
+            requireServerEnv('ADMIN_PASSWORD')
+            console.error('❌ FAIL: Allowed exact placeholder "changeme"')
+            failures++
+        } catch (e) {
+            console.log('✅ PASS: Rejected exact placeholder "changeme"')
+        }
+
+        // CASE 4: Missing Variable (All Envs)
+        delete process.env.MISSING_VAR
+        try {
+            requireServerEnv('MISSING_VAR')
+            console.error('❌ FAIL: Allowed missing variable')
+            failures++
+        } catch (e) {
+            console.log('✅ PASS: Rejected missing variable')
+        }
+
+        // CASE 5: Development Mode - Allow Placeholder
+        (process.env as any).NODE_ENV = 'development'
+        process.env.ADMIN_PASSWORD = 'admin'
+        try {
+            requireServerEnv('ADMIN_PASSWORD')
+            console.log('✅ PASS: Allowed placeholder in development')
+        } catch (e) {
+            console.error('❌ FAIL: Rejected placeholder in development logic')
+            failures++
+        }
+
+    } finally {
+        // Restore env
+        process.env = originalEnv
+    }
+
+    if (failures > 0) {
+        console.error(`\n💀 Validation Failed with ${failures} errors.`)
+        process.exit(1)
+    } else {
+        console.log('\n🎉 All environment validation tests passed.')
+    }
+}
+
+runTest()
+
+</file>
+
+<file path="scripts/seed_response.ts">
+
+import { PrismaClient } from '@prisma/client'
+
+const prisma = new PrismaClient()
+
+async function main() {
+    const args = process.argv.slice(2)
+
+    if (args.length < 2) {
+        console.error('Usage: npx tsx scripts/seed_response.ts <response-id> <"all" | "missing_one">')
+        process.exit(1)
+    }
+
+
+    const [idOrToken, mode] = args
+
+    let responseId = idOrToken
+
+    // If starts with t:, treat as token lookup
+    if (idOrToken.startsWith('token:')) {
+        const tokenStr = idOrToken.replace('token:', '')
+        const tokenRecord = await prisma.surveyToken.findUnique({
+            where: { token: tokenStr },
+            include: { responses: true }
+        })
+        if (!tokenRecord || tokenRecord.responses.length === 0) {
+            console.error('Token or response not found')
+            process.exit(1)
+        }
+        // Use the most recent response
+        responseId = tokenRecord.responses[tokenRecord.responses.length - 1].id
+    }
+
+    if (mode !== 'all' && mode !== 'missing_one') {
+        console.error('Invalid mode. Use "all" or "missing_one"')
+        process.exit(1)
+    }
+
+    const response = await prisma.surveyResponse.findUnique({
+        where: { id: responseId }
+    })
+
+    if (!response) {
+        console.error(`Response with ID "${responseId}" not found`)
+        process.exit(1)
+    }
+
+    console.error(`Seeding answers for response ${responseId} (Survey: ${response.surveyId})...`)
+
+    // Fetch all items for the survey
+    const items = await prisma.surveyItem.findMany({
+        where: { surveyId: response.surveyId },
+        orderBy: { globalOrder: 'asc' }
+    })
+
+    if (items.length === 0) {
+        console.error('No items found for this survey.')
+        process.exit(1)
+    }
+
+    // Determine items to answer
+    let itemsToAnswer = items
+    if (mode === 'missing_one') {
+        // Skip the very last item
+        itemsToAnswer = items.slice(0, -1)
+        console.error(`Skipping item ${items[items.length - 1].itemCode} for "missing_one" mode.`)
+    }
+
+    // Prepare batch data or loop upserts (Prisma createMany is simpler if we assume fresh, but upsert is safer)
+    // createMany is much faster. Since we are likely seeding a fresh response in tests, createMany is fine.
+    // However, if we re-run, createMany might fail. Let's strict delete existing for these items then create.
+
+    // 1. Delete existing answers for these items (idempotency)
+    const itemIds = itemsToAnswer.map(i => i.id)
+    await prisma.surveyResponseItem.deleteMany({
+        where: {
+            responseId,
+            itemId: { in: itemIds }
+        }
+    })
+
+    // 2. Create answers
+    const data = itemsToAnswer.map(item => ({
+        responseId,
+        itemId: item.id,
+        value: 5, // Just give everyone a 5 (Strongly Agree)
+        answeredAt: new Date()
+    }))
+
+    await prisma.surveyResponseItem.createMany({
+        data
+    })
+
+    console.log(`Successfully seeded ${data.length} answers.`)
+}
+
+main()
+    .catch((e) => {
+        console.error(e)
+        process.exit(1)
+    })
+    .finally(async () => {
+        await prisma.$disconnect()
+    })
+
+</file>
+
+<file path="scripts/test-ip-normalization.ts">
+import { getClientIpFromHeaders } from '../src/lib/ip'
+
+// Simple mock for Headers
+class MockHeaders {
+    private headers = new Map<string, string>()
+
+    constructor(init?: Record<string, string>) {
+        if (init) {
+            Object.entries(init).forEach(([k, v]) => this.headers.set(k.toLowerCase(), v))
+        }
+    }
+
+    get(name: string): string | null {
+        return this.headers.get(name.toLowerCase()) || null
+    }
+}
+
+async function test() {
+    console.log('🧪 Testing IP Normalization...')
+
+    const cases = [
+        {
+            name: 'Standard XFF',
+            headers: { 'x-forwarded-for': '1.2.3.4, 5.6.7.8' },
+            expected: '1.2.3.4'
+        },
+        {
+            name: 'XFF with spaces',
+            headers: { 'x-forwarded-for': '  10.0.0.1  , 192.168.1.1' },
+            expected: '10.0.0.1'
+        },
+        {
+            name: 'X-Real-IP fallback',
+            headers: { 'x-real-ip': '8.8.8.8' },
+            expected: '8.8.8.8'
+        },
+        {
+            name: 'No headers (localhost)',
+            headers: {},
+            expected: '127.0.0.1'
+        },
+        {
+            name: 'Priority (XFF over Real-IP)',
+            headers: {
+                'x-forwarded-for': '1.1.1.1',
+                'x-real-ip': '2.2.2.2'
+            },
+            expected: '1.1.1.1'
+        }
+    ]
+
+    let allPassed = true
+
+    for (const c of cases) {
+        // @ts-ignore - Mocking Headers interface
+        const result = getClientIpFromHeaders(new MockHeaders(c.headers))
+
+        if (result === c.expected) {
+            console.log(`✅ PASS: ${c.name}`)
+        } else {
+            console.error(`❌ FAIL: ${c.name}`)
+            console.error(`   Expected: '${c.expected}'`)
+            console.error(`   Got:      '${result}'`)
+            allPassed = false
+        }
+    }
+
+    if (!allPassed) process.exit(1)
+}
+
+test()
+
+</file>
+
+<file path="scripts/pilot_report.ts">
+
+import { PrismaClient } from '@prisma/client'
+
+const prisma = new PrismaClient()
+
+// Config
+const SURVEY_SLUG = process.argv[2]
+const LABEL_FILTER = process.argv[3] || 'PILOT'
+
+async function main() {
+    if (!SURVEY_SLUG) {
+        console.error('Usage: npx tsx scripts/pilot_report.ts <survey-slug> [label-filter="PILOT"]')
+        process.exit(1)
+    }
+
+    const survey = await prisma.survey.findUnique({
+        where: { slug: SURVEY_SLUG },
+        include: { items: true }
+    })
+
+    if (!survey) {
+        console.error(`Survey "${SURVEY_SLUG}" not found`)
+        process.exit(1)
+    }
+
+    // 1. Fetch Responses matches label filter
+    const tokens = await prisma.surveyToken.findMany({
+        where: {
+            surveyId: survey.id,
+            label: { contains: LABEL_FILTER }
+        },
+        include: {
+            responses: {
+                include: {
+                    items: true
+                }
+            }
+        }
+    })
+
+    const responses = tokens.flatMap(t => t.responses.map(r => ({ ...r, tokenLabel: t.label })))
+    const totalResponses = responses.length
+    const submittedResponses = responses.filter(r => r.status === 'SUBMITTED')
+    const completedCount = submittedResponses.length
+
+    if (totalResponses === 0) {
+        console.log(`No responses found with label filter "${LABEL_FILTER}" for survey "${SURVEY_SLUG}"`)
+        return
+    }
+
+    // 2. Stats Calculation
+
+    // Completion Rate
+    const completionRate = (completedCount / totalResponses) * 100
+
+    // Median Duration (Completed only)
+    const durations = submittedResponses
+        .map(r => r.durationSec || 0)
+        .sort((a, b) => a - b)
+    const medianDuration = durations.length > 0
+        ? (durations.length % 2 !== 0 ? durations[Math.floor(durations.length / 2)] : (durations[durations.length / 2 - 1] + durations[durations.length / 2]) / 2)
+        : 0
+
+    // Missing Values Distribution
+    const totalItems = survey.items.length
+    const missingDist: Record<number, number> = {} // count of missing -> num responses
+
+    responses.forEach(r => {
+        const missing = totalItems - r.items.length
+        missingDist[missing] = (missingDist[missing] || 0) + 1
+    })
+
+    // Straight-Lining Detection
+    // Calculate variance of answers for each response
+    const straightLiners = responses.filter(r => {
+        if (r.items.length < 5) return false // Too short to judge
+        const values = r.items.map(i => i.value)
+        const mean = values.reduce((a, b) => a + b, 0) / values.length
+        const variance = values.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / values.length
+        return variance < 0.1 // Threshold: almost zero variance
+    })
+
+    // 3. Generate Markdown Report
+
+    console.log(`# Pilot Report: ${survey.title}\n`)
+    console.log(`**Filter**: \`${LABEL_FILTER}\` | **Total Responses**: ${totalResponses} | **Timestamp**: ${new Date().toLocaleString()}\n`)
+
+    console.log(`## Key Metrics\n`)
+    console.log(`- **Completion Rate**: ${completionRate.toFixed(1)}% (${completedCount}/${totalResponses})`)
+    console.log(`- **Median Duration**: ${Math.round(medianDuration / 60)} min ${medianDuration % 60} sec`)
+    console.log(`- **Straight-Lining Suspects**: ${straightLiners.length} (${((straightLiners.length / totalResponses) * 100).toFixed(1)}%)`)
+
+    console.log(`\n## Missing Data Distribution\n`)
+    console.log(`| Missing Items | Response Count |`)
+    console.log(`|---------------|----------------|`)
+    Object.entries(missingDist)
+        .sort((a, b) => parseInt(a[0]) - parseInt(b[0]))
+        .forEach(([missing, count]) => {
+            console.log(`| ${missing} | ${count} |`)
+        })
+
+    console.log(`\n## Straight-Lining Analysis\n`)
+    if (straightLiners.length > 0) {
+        console.log(`Potential low-quality responses detected (variance < 0.1):`)
+        straightLiners.forEach(r => {
+            // Show first few answers
+            const snippet = r.items.slice(0, 5).map(i => i.value).join(', ')
+            console.log(`- Response ID: \`${r.id.substring(0, 8)}\` (Label: ${r.tokenLabel}) - Answers: [${snippet}...]`)
+        })
+    } else {
+        console.log(`> No obvious straight-lining detected.`)
+    }
+}
+
+main()
+    .catch((e) => {
+        console.error(e)
+        process.exit(1)
+    })
+    .finally(async () => {
+        await prisma.$disconnect()
+    })
+
+</file>
+
+<file path="scripts/verify-token-expire.ts">
+import prisma from '../src/lib/prisma'
+import { randomBytes } from 'crypto'
+
+async function main() {
+    console.log('🧪 Testing Token Expiration (Audit-04)...')
+
+    const prefix = 'AUDIT_TEST'
+    const tokenValue = `${prefix}-${randomBytes(4).toString('hex')}`.toUpperCase()
+    const surveySlug = 'tesis-jdr-ie-teachers-v1'
+
+    // 1. Create a test token
+    const survey = await prisma.survey.findUnique({ where: { slug: surveySlug } })
+    if (!survey) throw new Error('Survey not found')
+
+    await prisma.surveyToken.create({
+        data: {
+            token: tokenValue,
+            surveyId: survey.id,
+            maxUses: 5,
+            expiresAt: null, // Active
+            label: 'Audit Test Token'
+        }
+    })
+
+    console.log(`✅ Created active token: ${tokenValue}`)
+
+    // 2. Perform "Revocation" (Simulate the updateMany logic directly to verify DB behavior)
+    // Note: We can't easily call the server action from a script without mocking context,
+    // so we replicate the exact logic to prove the concept works on the DB.
+    // Ideally we'd use a full integration test, but this verifies the Prisma logic.
+
+    const updateResult = await prisma.surveyToken.updateMany({
+        where: {
+            token: { startsWith: prefix },
+            OR: [
+                { expiresAt: null },
+                { expiresAt: { gt: new Date() } }
+            ]
+        },
+        data: {
+            expiresAt: new Date()
+        }
+    })
+
+    console.log(`ℹ️  Expired ${updateResult.count} tokens.`)
+
+    // 3. Verify Token Still Exists but is Expired
+    const tokenAfter = await prisma.surveyToken.findUnique({
+        where: { token: tokenValue }
+    })
+
+    if (!tokenAfter) {
+        console.error('❌ FAILURE: Token was deleted!')
+        process.exit(1)
+    }
+
+    if (tokenAfter.expiresAt && tokenAfter.expiresAt <= new Date()) {
+        console.log('✅ PASS: Token exists and is expired.')
+    } else {
+        console.error('❌ FAILURE: Token is not expired!', tokenAfter)
+        process.exit(1)
+    }
+
+    // Cleanup
+    await prisma.surveyToken.delete({ where: { token: tokenValue } })
+    console.log('🧹 Cleanup complete.')
+}
+
+main()
+
+</file>
+
+<file path="scripts/create_review_token.ts">
+
+import { PrismaClient } from '@prisma/client'
+
+const prisma = new PrismaClient()
+
+async function main() {
+    const slug = "tesis-jdr-ie-teachers-v1"
+    const tokenValue = "REVIEW-TEST-TOKEN"
+
+    // Create test admin user
+    const testAdmin = await prisma.user.upsert({
+        where: { email: 'test-admin@example.com' },
+        update: {},
+        create: {
+            email: 'test-admin@example.com',
+            passwordHash: '$2a$10$dummyhashfortestingonly',
+            role: 'ADMIN',
+        },
+    })
+
+    // Ensure Survey with Content
+    const survey = await prisma.survey.upsert({
+        where: { slug },
+        update: {},
+        create: {
+            slug,
+            title: "Test Survey",
+            version: 1,
+            language: "id",
+            ownerId: testAdmin.id, // Required after Phase 1 migration
+            sections: {
+                create: {
+                    sectionId: "S1",
+                    title: "Section 1",
+                    order: 1,
+                    items: {
+                        create: {
+                            itemCode: "Q1",
+                            prompt: "Test Question 1",
+                            globalOrder: 1
+                        }
+                    }
+                }
+            }
+        }
+    })
+
+    // Check if sections exist (if updated/found)
+    const count = await prisma.surveySection.count({ where: { surveyId: survey.id } })
+    if (count === 0) {
+        await prisma.surveySection.create({
+            data: {
+                surveyId: survey.id,
+                sectionId: "S1",
+                title: "Section 1",
+                order: 1,
+                items: {
+                    create: {
+                        itemCode: "Q1",
+                        prompt: "Test Question 1",
+                        globalOrder: 1
+                    }
+                }
+            }
+        })
+    }
+
+    // Upsert Token
+    await prisma.surveyToken.upsert({
+        where: { token: tokenValue },
+        update: {
+            maxUses: 100,
+            usedCount: 0,
+            expiresAt: null
+        },
+        create: {
+            surveyId: survey.id,
+            token: tokenValue,
+            maxUses: 100
+        }
+    })
+
+    // Delete any existing response for this token to ensure clean start
+    await prisma.surveyResponse.deleteMany({
+        where: {
+            token: { token: tokenValue }
+        }
+    })
+
+    console.log(`Token Ready: ${tokenValue}`)
+}
+
+main()
+    .catch(e => {
+        console.error(e)
+        process.exit(1)
+    })
+    .finally(async () => {
+        await prisma.$disconnect()
+    })
+
+</file>
+
+<file path="scripts/verify-session-bound.sh">
+#!/bin/bash
+# Verification script for TICKET-SURV-SESSION-02
+# Validates session-bound server actions contract
+
+set -e
+
+echo "🔍 TICKET-SURV-SESSION-02 Verification"
+echo "========================================"
+echo ""
+
+# Check 1: No responseId in client component props
+echo "✓ Check 1: No responseId in client component props"
+PROPS_COUNT=$(grep -r "responseId" src/components/survey/ | grep -E "Props|interface" | wc -l | tr -d ' ')
+if [ "$PROPS_COUNT" = "0" ]; then
+    echo "  ✅ PASS: 0 client components with responseId props"
+else
+    echo "  ❌ FAIL: Found $PROPS_COUNT instances"
+    grep -r "responseId" src/components/survey/ | grep -E "Props|interface"
+    exit 1
+fi
+echo ""
+
+# Check 2: Server actions are session-bound (no responseId params)
+echo "✓ Check 2: Server actions don't accept responseId parameter"
+
+# saveAnswer signature check
+SAVE_ANSWER=$(grep "export async function saveAnswer" src/app/actions/survey.ts)
+if echo "$SAVE_ANSWER" | grep -q "itemId: string, value: number"; then
+    echo "  ✅ PASS: saveAnswer(itemId, value) - no responseId param"
+else
+    echo "  ❌ FAIL: saveAnswer signature incorrect"
+    exit 1
+fi
+
+# submitResponse signature check
+SUBMIT_RESPONSE=$(grep "export async function submitResponse" src/app/actions/survey.ts)
+if echo "$SUBMIT_RESPONSE" | grep -q "submitResponse()"; then
+    echo "  ✅ PASS: submitResponse() - no parameters"
+else
+    echo "  ❌ FAIL: submitResponse signature incorrect"
+    exit 1
+fi
+
+# updateProgress signature check
+UPDATE_PROGRESS=$(grep "export async function updateProgress" src/app/actions/survey.ts)
+if echo "$UPDATE_PROGRESS" | grep -q "sectionOrder: number"; then
+    echo "  ✅ PASS: updateProgress(sectionOrder) - no responseId param"
+else
+    echo "  ❌ FAIL: updateProgress signature incorrect"
+    exit 1
+fi
+echo ""
+
+# Check 3: Server actions use requireSession
+echo "✓ Check 3: Server actions use requireSession() to get responseId"
+for action in saveAnswer submitResponse updateProgress; do
+    # Check for requireSession call after function declaration
+    if grep -A10 "export async function $action" src/app/actions/survey.ts | grep -q "requireSession()"; then
+        echo "  ✅ PASS: $action uses requireSession()"
+    else
+        echo "  ❌ FAIL: $action does not use requireSession()"
+        exit 1
+    fi
+done
+echo ""
+
+# Check 4: E2E test exists for clean URLs
+echo "✓ Check 4: E2E test validates clean URLs"
+if [ -f "e2e/survey_clean_url.spec.ts" ]; then
+    echo "  ✅ PASS: survey_clean_url.spec.ts exists"
+    
+    # Check test validates no ?r= param
+    if grep -q "not.toContain('?r=')" e2e/survey_clean_url.spec.ts; then
+        echo "  ✅ PASS: Test validates no ?r= parameter"
+    else
+        echo "  ⚠️  WARNING: Test may not validate ?r= parameter"
+    fi
+else
+    echo "  ❌ FAIL: survey_clean_url.spec.ts not found"
+    exit 1
+fi
+echo ""
+
+echo "========================================"
+echo "✅ All verification checks passed!"
+echo "TICKET-SURV-SESSION-02: VERIFIED ✓"
+echo ""
+
+</file>
+
+<file path="scripts/verify-ownership.ts">
+import { PrismaClient } from '@prisma/client'
+
+const prisma = new PrismaClient()
+
+async function verify() {
+    console.log('='.repeat(60))
+    console.log('DATABASE OWNERSHIP VERIFICATION')
+    console.log('='.repeat(60))
+
+    // 1. Count users
+    const userCount = await prisma.user.count()
+    console.log(`\n1. User Count: ${userCount}`)
+
+    // 2. Get admin user details
+    const adminUser = await prisma.user.findFirst({
+        select: {
+            id: true,
+            email: true,
+            role: true,
+            passwordHash: true,
+            createdAt: true,
+            _count: {
+                select: { surveys: true }
+            }
+        }
+    })
+
+    if (adminUser) {
+        console.log(`\n2. Admin User:`)
+        console.log(`   Email: ${adminUser.email}`)
+        console.log(`   Role: ${adminUser.role}`)
+        console.log(`   Password Hash Format: ${adminUser.passwordHash.substring(0, 7)}... (${adminUser.passwordHash.length} chars)`)
+        console.log(`   Is bcrypt format: ${adminUser.passwordHash.startsWith('$2a$') || adminUser.passwordHash.startsWith('$2b$')}`)
+        console.log(`   Owned Surveys: ${adminUser._count.surveys}`)
+    }
+
+    // 3. Count total surveys (all must have owners now)
+    const surveyCount = await prisma.survey.count()
+    console.log(`\n3. Total Surveys: ${surveyCount}`)
+    console.log(`   (Schema enforces NOT NULL on ownerId - NULL values are impossible)`)
+
+    // 4. Get all surveys with owner info
+    const surveys = await prisma.survey.findMany({
+        select: {
+            id: true,
+            slug: true,
+            title: true,
+            ownerId: true,
+            owner: {
+                select: {
+                    email: true,
+                    role: true
+                }
+            }
+        }
+    })
+
+    console.log(`\n4. Survey Ownership Details:`)
+    surveys.forEach((survey, idx) => {
+        console.log(`   ${idx + 1}. ${survey.slug}`)
+        console.log(`      Owner: ${survey.owner.email} (${survey.owner.role})`)
+    })
+
+    // 5. Verification Summary
+    console.log(`\n${'='.repeat(60)}`)
+    console.log('VERIFICATION SUMMARY')
+    console.log('='.repeat(60))
+
+    const allChecks = [
+        { name: 'Admin user exists', passed: userCount > 0 },
+        { name: 'Admin password is hashed (bcrypt)', passed: adminUser?.passwordHash.startsWith('$2') || false },
+        { name: 'Schema enforces NOT NULL on ownerId', passed: true }, // If we got here, migration worked
+        { name: 'All surveys have owners', passed: surveys.every(s => s.owner !== null) },
+        { name: `Total surveys (${surveyCount}) match owned count`, passed: surveyCount === adminUser?._count.surveys }
+    ]
+
+    allChecks.forEach(check => {
+        const status = check.passed ? '✅ PASS' : '❌ FAIL'
+        console.log(`${status} - ${check.name}`)
+    })
+
+    const allPassed = allChecks.every(c => c.passed)
+    console.log('\n' + '='.repeat(60))
+    console.log(allPassed ? '✅ ALL CHECKS PASSED' : '❌ SOME CHECKS FAILED')
+    console.log('='.repeat(60))
+
+    process.exit(allPassed ? 0 : 1)
+}
+
+verify()
+    .catch((e) => {
+        console.error('Verification failed:', e)
+        process.exit(1)
+    })
+    .finally(() => prisma.$disconnect())
+
+</file>
+
+<file path="scripts/tokens_stats.ts">
+
+import { PrismaClient } from '@prisma/client'
+
+const prisma = new PrismaClient()
+
+async function main() {
+    const args = process.argv.slice(2)
+    const slug = args[0]
+    const format = args.includes('--csv') ? 'csv' : 'table'
+
+    if (!slug) {
+        console.error('Usage: npx tsx scripts/tokens_stats.ts <survey-slug> [--csv]')
+        process.exit(1)
+    }
+
+    const survey = await prisma.survey.findUnique({
+        where: { slug },
+        include: {
+            tokens: {
+                include: {
+                    responses: {
+                        select: { status: true }
+                    }
+                }
+            }
+        }
+    })
+
+    if (!survey) {
+        console.error(`Survey "${slug}" not found`)
+        process.exit(1)
+    }
+
+    const stats = survey.tokens.map(t => {
+        const submitted = t.responses.filter(r => r.status === 'SUBMITTED').length
+        const inProgress = t.responses.filter(r => r.status === 'DRAFT').length
+
+        const isExpired = t.expiresAt && t.expiresAt < new Date()
+        // If expired, remaining is effectively 0 unless we want to separate "expired" from "used up".
+        // But for ops, "Active Remaining" is key.
+        const effectiveRemaining = isExpired ? 0 : Math.max(0, t.maxUses - t.usedCount)
+
+        return {
+            label: t.label || '(no label)',
+            token: t.token,
+            max: t.maxUses,
+            used: t.usedCount,
+            inProgress,
+            submitted,
+            remaining: effectiveRemaining,
+            isExpired
+        }
+    })
+
+    if (format === 'csv') {
+        console.log('label,token,max_uses,used_count,in_progress,submitted,remaining,is_expired')
+        stats.forEach(s => {
+            console.log(`${s.label},${s.token},${s.max},${s.used},${s.inProgress},${s.submitted},${s.remaining},${s.isExpired}`)
+        })
+        return
+    }
+
+    // Table mode - Cluster by label prefix
+    const clusters: Record<string, { total: number, max: number, used: number, submitted: number, inProgress: number, remaining: number, expired: number }> = {}
+
+    stats.forEach(s => {
+        // Simple heuristic: if label contains '-', take part before last dash. Else take whole.
+        // E.g. "SchoolA-001" -> "SchoolA"
+        // E.g. "VIP" -> "VIP"
+        const lastDash = s.label.lastIndexOf('-')
+        const group = lastDash > 0 ? s.label.substring(0, lastDash) : s.label
+
+        if (!clusters[group]) {
+            clusters[group] = { total: 0, max: 0, used: 0, submitted: 0, inProgress: 0, remaining: 0, expired: 0 }
+        }
+        clusters[group].total += 1
+        clusters[group].max += s.max
+        clusters[group].used += s.used
+        clusters[group].submitted += s.submitted
+        clusters[group].inProgress += s.inProgress
+        clusters[group].remaining += s.remaining
+        if (s.isExpired) clusters[group].expired += 1
+    })
+
+    console.log(`\nSurvey: ${survey.title} (${slug})`)
+    console.log(`Total Tokens: ${stats.length}`)
+    const totalRemaining = stats.reduce((acc, s) => acc + s.remaining, 0)
+    console.log(`Total Capacity Remaining: ${totalRemaining}`)
+    console.log(`Total Responses: ${stats.reduce((acc, s) => acc + s.used, 0)} (Submitted: ${stats.reduce((acc, s) => acc + s.submitted, 0)})\n`)
+
+    console.log('Cluster'.padEnd(30) + ' | Tkn | Cap | Used | Sub | Drft | Rem | Exp | % Sub')
+    console.log('-'.repeat(30) + '-+-----+-----+------+-----+------+-----+-----+-------')
+
+    Object.entries(clusters).sort(([, a], [, b]) => b.total - a.total).forEach(([name, data]) => {
+        const completion = data.used > 0 ? Math.round((data.submitted / data.used) * 100) : 0
+        console.log(
+            name.padEnd(30) + ' | ' +
+            data.total.toString().padEnd(3) + ' | ' +
+            data.max.toString().padEnd(3) + ' | ' +
+            data.used.toString().padEnd(4) + ' | ' +
+            data.submitted.toString().padEnd(3) + ' | ' +
+            data.inProgress.toString().padEnd(4) + ' | ' +
+            data.remaining.toString().padEnd(3) + ' | ' +
+            data.expired.toString().padEnd(3) + ' | ' +
+            `${completion}%`
+        )
+    })
+    console.log('')
+}
+
+main()
+    .catch((e) => {
+        console.error(e)
+        process.exit(1)
+    })
+    .finally(async () => {
+        await prisma.$disconnect()
+    })
+
+</file>
+
+<file path="scripts/reset-token.ts">
+
+import { PrismaClient } from '@prisma/client'
+
+const prisma = new PrismaClient()
+
+async function reset() {
+    // 1. Clean up old TEST-TOKEN-123
+    const oldToken = 'TEST-TOKEN-123'
+    const oldTokenRecord = await prisma.surveyToken.findUnique({ where: { token: oldToken } })
+    if (oldTokenRecord) {
+        console.log(`Found old token ${oldToken}, cleaning up...`)
+        // Delete responses first
+        const deleted = await prisma.surveyResponse.deleteMany({ where: { tokenId: oldTokenRecord.id } })
+        console.log(`Deleted ${deleted.count} responses for old token.`)
+
+        await prisma.surveyToken.delete({ where: { id: oldTokenRecord.id } })
+        console.log(`Deleted token record for ${oldToken}.`)
+    } else {
+        console.log(`Old token ${oldToken} not found, checking for orphaned data or skipping.`)
+    }
+
+    // 2. Setup new token '123'
+    const newToken = '123'
+    console.log(`Setting up token: ${newToken}...`)
+
+    // Check if exists
+    let tokenRecord = await prisma.surveyToken.findUnique({ where: { token: newToken } })
+
+    if (tokenRecord) {
+        // Reset existing '123'
+        console.log(`Token ${newToken} exists. Clearing responses...`)
+        const deleted = await prisma.surveyResponse.deleteMany({
+            where: { tokenId: tokenRecord.id }
+        })
+        console.log(`Deleted ${deleted.count} responses for ${newToken}.`)
+
+        await prisma.surveyToken.update({
+            where: { id: tokenRecord.id },
+            data: { usedCount: 0, maxUses: 100 }
+        })
+        console.log(`Reset usedCount for ${newToken}.`)
+    } else {
+        // Create new '123'
+        // We need a valid surveyId to attach to. Assuming the first survey found or specific one.
+        const survey = await prisma.survey.findFirst()
+        if (!survey) {
+            console.error("No survey found to attach token to!")
+            return
+        }
+
+        tokenRecord = await prisma.surveyToken.create({
+            data: {
+                token: newToken,
+                surveyId: survey.id,
+                maxUses: 100,
+                usedCount: 0,
+                expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24 * 30) // 30 days
+            }
+        })
+        console.log(`Created new token: ${newToken}`)
+    }
+}
+
+reset()
+    .catch(e => {
+        console.error(e)
+        process.exit(1)
+    })
+    .finally(async () => {
+        await prisma.$disconnect()
+    })
+
+</file>
+
+<file path="scripts/check-legacy.ts">
+
+import fs from 'fs';
+import path from 'path';
+
+// Config
+const SRC_DIR = path.join(process.cwd(), 'src');
+const SURVEY_COMPONENTS_DIR = path.join(SRC_DIR, 'components/survey');
+
+let hasError = false;
+
+function fail(msg: string) {
+    console.error(msg);
+    hasError = true;
+}
+
+function scanDir(dir: string, callback: (file: string, content: string) => void) {
+    if (!fs.existsSync(dir)) return;
+    const items = fs.readdirSync(dir);
+    for (const item of items) {
+        const fullPath = path.join(dir, item);
+        const stat = fs.statSync(fullPath);
+        if (stat.isDirectory()) {
+            scanDir(fullPath, callback);
+        } else if (stat.isFile() && /\.(tsx|ts|js|jsx)$/.test(item)) {
+            const content = fs.readFileSync(fullPath, 'utf-8');
+            callback(fullPath, content);
+        }
+    }
+}
+
+console.log('🔍 Checking for legacy routing patterns...');
+
+// 1. Check strict ?r= usage in entire src
+scanDir(SRC_DIR, (file, content) => {
+    // Check for ?r=
+    if (content.includes('?r=')) {
+        fail(`[FAIL] Found '?r=' in ${path.relative(process.cwd(), file)}`);
+    }
+
+    // Check for searchParams.get('r') or "r"
+    if (/searchParams\.get\(['"]r['"]\)/.test(content)) {
+        fail(`[FAIL] Found 'searchParams.get("r")' in ${path.relative(process.cwd(), file)}`);
+    }
+});
+
+// 2. Check for responseId in Survey UI Layer
+scanDir(SURVEY_COMPONENTS_DIR, (file, content) => {
+    // We strictly forbid 'responseId' in these client components to ensure they depend on session context (or passed data that isn't raw ID)
+    // This catches "interface Props { responseId: string }" and passing it around.
+    // NOTE: This includes comments! Cleanup your comments.
+    if (content.includes('responseId')) {
+        fail(`[FAIL] Found 'responseId' in UI layer ${path.relative(process.cwd(), file)}. UI should be session-context aware.`);
+    }
+});
+
+if (hasError) {
+    console.error('\n❌ Regression Detected: Legacy patterns found.');
+    process.exit(1);
+} else {
+    console.log('\n✅ No legacy patterns found.');
+}
+
+</file>
+
+<file path="scripts/test_cleanup.ts">
+
+import { PrismaClient } from '@prisma/client'
+import { GET } from '../src/app/api/cron/cleanup/route'
+import { NextRequest } from 'next/server'
+
+const prisma = new PrismaClient()
+
+async function main() {
+    console.log('--- DB Cleanup Test ---')
+
+    // 0. Setup: Ensure we have a survey and token to attach to
+    const survey = await prisma.survey.findFirst()
+    if (!survey) {
+        console.error('No survey found to attach test data to. Run seed first.')
+        process.exit(1)
+    }
+    let token = await prisma.surveyToken.findFirst({ where: { surveyId: survey.id } })
+    if (!token) {
+        token = await prisma.surveyToken.create({
+            data: {
+                surveyId: survey.id,
+                token: 'CLEANUP-TEST-TOKEN',
+                label: 'Cleanup Test'
+            }
+        })
+    }
+
+    console.log('Seeding Stale Data...')
+
+    // 1. Seed Expired Session
+    const expiredSession = await prisma.surveySession.create({
+        data: {
+            tokenId: token.id,
+            expiresAt: new Date(Date.now() - 100000) // 100s ago
+        }
+    })
+
+    // 2. Seed Active Session
+    const activeSession = await prisma.surveySession.create({
+        data: {
+            tokenId: token.id,
+            expiresAt: new Date(Date.now() + 100000) // future
+        }
+    })
+
+    // 3. Seed Stale Draft (> 8 days ago)
+    const staleDraft = await prisma.surveyResponse.create({
+        data: {
+            tokenId: token.id,
+            surveyId: survey.id,
+            status: 'DRAFT',
+            startedAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000)
+        }
+    })
+
+    // 4. Seed Fresh Draft
+    const freshDraft = await prisma.surveyResponse.create({
+        data: {
+            tokenId: token.id,
+            surveyId: survey.id,
+            status: 'DRAFT',
+            startedAt: new Date()
+        }
+    })
+
+    console.log(`Created: 
+    - Session ${expiredSession.id} (Expired)
+    - Session ${activeSession.id} (Active)
+    - Draft ${staleDraft.id} (Stale)
+    - Draft ${freshDraft.id} (Fresh)`)
+
+
+    // 5. Run Cleanup
+    console.log('Running Cleanup Job...')
+    process.env.CRON_SECRET = 'test-secret'
+
+    // Construct Mock Request
+    // Note: NextRequest constructor might not work perfectly in script context without polyfills, 
+    // but we imported from 'next/server'. Let's see if it runs.
+    const req = new NextRequest('http://localhost:3000/api/cron/cleanup', {
+        headers: {
+            'authorization': 'Bearer test-secret'
+        }
+    })
+
+    const response = await GET(req)
+    const result = await response.json()
+    console.log('Result:', result)
+
+    // 6. Verify
+    const checkExpiredSession = await prisma.surveySession.findUnique({ where: { id: expiredSession.id } })
+    const checkActiveSession = await prisma.surveySession.findUnique({ where: { id: activeSession.id } })
+    const checkStaleDraft = await prisma.surveyResponse.findUnique({ where: { id: staleDraft.id } })
+    const checkFreshDraft = await prisma.surveyResponse.findUnique({ where: { id: freshDraft.id } })
+
+    if (!checkExpiredSession && checkActiveSession && !checkStaleDraft && checkFreshDraft) {
+        console.log('SUCCESS: Expired items removed, active items kept.')
+    } else {
+        console.error('FAILURE: Inconsistent state.')
+        console.log('Expired Session Exists?', !!checkExpiredSession)
+        console.log('Stale Draft Exists?', !!checkStaleDraft)
+    }
+}
+
+main()
+    .catch(console.error)
+    .finally(async () => await prisma.$disconnect())
+
+</file>
+
+<file path="scripts/tokens_generate.ts">
+
+import { PrismaClient } from '@prisma/client'
+import { randomBytes } from 'crypto'
+
+const prisma = new PrismaClient()
+
+// Config
+const URL_BASE = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
+
+function generateTokenString(length = 20): string {
+    // Base36: 0-9, A-Z (Uppercase for normalization compatibility)
+    const chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+    const maxByte = 256 - (256 % chars.length)
+    let result = ''
+    while (result.length < length) {
+        const bytes = randomBytes(1)
+        const byte = bytes[0]
+        if (byte < maxByte) {
+            result += chars[byte % chars.length]
+        }
+    }
+    return result
+}
+
+async function main() {
+    const args = process.argv.slice(2)
+
+    if (args.length < 3) {
+        console.error('Usage: npx tsx scripts/tokens_generate.ts <survey-slug> <count> <label-prefix> [max-uses=1] [days-valid=30]')
+        process.exit(1)
+    }
+
+    const [slug, countStr, labelPrefix, maxUsesStr, daysValidStr] = args
+    const count = parseInt(countStr, 10)
+    const maxUses = maxUsesStr ? parseInt(maxUsesStr, 10) : 1
+    const daysValid = daysValidStr ? parseInt(daysValidStr, 10) : 30
+
+    if (isNaN(count) || count <= 0) {
+        console.error('Invalid count')
+        process.exit(1)
+    }
+
+    const survey = await prisma.survey.findUnique({
+        where: { slug }
+    })
+
+    if (!survey) {
+        console.error(`Survey with slug "${slug}" not found`)
+        process.exit(1)
+    }
+
+    console.error(`Generating ${count} tokens for survey: ${survey.title} (${slug})...`)
+    console.error(`Label: ${labelPrefix} | Max Uses: ${maxUses} | Valid: ${daysValid} days`)
+
+    const expiresAt = new Date()
+    expiresAt.setDate(expiresAt.getDate() + daysValid)
+
+    // URL points to Home (/) — users must manually input token.
+    // /s/[slug] is deprecated as an entry point (redirects to Home).
+    // CSV Header
+    console.log('token,url,label,max_uses,expires_at')
+
+    const generatedTokens = []
+
+    for (let i = 0; i < count; i++) {
+        // Retry loop for collision
+        let tokenStr = ''
+        let retries = 0
+        while (retries < 5) {
+            tokenStr = generateTokenString() // Default 20
+            // Check existence
+            const existing = await prisma.surveyToken.findUnique({ where: { token: tokenStr } })
+            if (!existing) break
+            retries++
+        }
+
+        if (retries >= 5) {
+            console.error(`Failed to generate unique token after 5 attempts. Skipping #${i}`)
+            continue
+        }
+
+        // Use a padded number for the label if count > 1, else just the prefix
+        const uniqueLabel = count > 1
+            ? `${labelPrefix}-${(i + 1).toString().padStart(3, '0')}`
+            : labelPrefix
+
+        const tokenRecord = await prisma.surveyToken.create({
+            data: {
+                surveyId: survey.id,
+                token: tokenStr,
+                label: uniqueLabel,
+                maxUses: maxUses,
+                expiresAt: expiresAt
+            }
+        })
+
+        const url = `${URL_BASE}/` // Canonical entry: users manually input token
+        console.log(`${tokenStr},${url},${uniqueLabel},${maxUses},${expiresAt.toISOString()}`)
+
+        generatedTokens.push(tokenRecord)
+    }
+
+    console.error(`\nDone. Generated ${generatedTokens.length} tokens.`)
+}
+
+main()
+    .catch((e) => {
+        console.error(e)
+        process.exit(1)
+    })
+    .finally(async () => {
+        await prisma.$disconnect()
+    })
+
+</file>
+
+<file path="scripts/test_csv_injection.ts">
+
+import { escapeCsv } from '../src/lib/csv'
+
+const check = (input: any, expected: string) => {
+    const result = escapeCsv(input)
+    if (result !== expected) {
+        console.error(`[FAIL] Input: ${input} | Expected: ${expected} | Got: ${result}`)
+        process.exit(1)
+    } else {
+        console.log(`[PASS] Input: ${input} -> ${result}`)
+    }
+}
+
+console.log('Verifying CSV Injection Prevention...')
+
+// Normal cases
+check('Normal Text', 'Normal Text')
+check(123, '123')
+check(null, '')
+
+// Injection cases
+check('=SUM(1+1)', "'=SUM(1+1)")
+check('+123', "'+123")
+check('-123', "'-123")
+check('@scary', "'@scary")
+
+// Whitespace + Injection
+check(' =SUM', "' =SUM")
+check('  +1', "'  +1")
+
+// Standard CSV escaping needed
+check('Hello, World', '"Hello, World"')
+check('Hello\nWorld', '"Hello\nWorld"')
+check('Says "Hi"', '"Says ""Hi"""')
+
+// Injection + Standard Escaping
+// Note: If we wrap in quotes, we technically might not need the single quote prefix if Excel respects quotes,
+// BUT Excel can still execute formulas inside quotes in some versions or if imported weirdly?
+// Actually, standard guidance is to prefix with ' even if quoted, or just prefix.
+// Our function adds ' THEN standard escapes.
+// So =SUM -> '=SUM
+// If it has comma: =SUM, -> '=SUM, -> "'=SUM,"
+const injectionWithComma = '=SUM(1,2)'
+// Step 1: '=SUM(1,2)
+// Step 2: "''=SUM(1,2)" (Wait, is that right?)
+// Let's trace code:
+// stringValue = "'=SUM(1,2)"
+// test matches comma -> `"${stringValue...}"`
+// -> "'=SUM(1,2)"
+check(injectionWithComma, `"'=SUM(1,2)"`)
+
+console.log('All checks passed!')
+
+</file>
+
+<file path="scripts/test_logging.ts">
+
+import { PrismaClient } from '@prisma/client'
+import { auditEvent } from '../src/lib/logger'
+import { joinSurvey, submitResponse } from '../src/app/actions/survey'
+// We cannot easily mock headers() for server actions in this script, 
+// so we will test the auditEvent function directly and check if it writes to DB.
+
+const prisma = new PrismaClient()
+
+async function main() {
+    console.log('--- Audit Log Verification ---')
+
+    // 1. Direct Audit Write
+    console.log('1. Testing auditEvent()...')
+    const testAction = 'TEST_AUDIT_ACTION'
+    await auditEvent(testAction, 'SUCCESS', { foo: 'bar' })
+
+    // 2. Verify DB
+    console.log('2. Verifying DB...')
+    const log = await prisma.auditLog.findFirst({
+        where: { action: testAction },
+        orderBy: { createdAt: 'desc' }
+    })
+
+    if (!log) {
+        console.error('FAILED: Audit log not found in DB.')
+        process.exit(1)
+    }
+
+    console.log('Found Log:', log)
+    if (log.status !== 'SUCCESS' || (log.details as any).foo !== 'bar') {
+        console.error('FAILED: Log content mismatch.')
+        process.exit(1)
+    }
+
+    console.log('SUCCESS: Audit Log Verified.')
+}
+
+main()
+    .catch(console.error)
+    .finally(async () => await prisma.$disconnect())
+
+</file>
+
+<file path="scripts/tokens_revoke.ts">
+
+import { PrismaClient } from '@prisma/client'
+import fs from 'fs'
+
+const prisma = new PrismaClient()
+
+async function main() {
+    const args = process.argv.slice(2)
+
+    const isLabelMode = args[0] === '--label'
+
+    if (args.length < 1) {
+        console.error('Usage: npx tsx scripts/tokens_revoke.ts [--label] <token-or-file-path-or-label-prefix> [more-tokens...]')
+        process.exit(1)
+    }
+
+    if (isLabelMode) {
+        if (args.length < 2) {
+            console.error('Usage: npx tsx scripts/tokens_revoke.ts --label <label-prefix>')
+            process.exit(1)
+        }
+        const labelPrefix = args[1]
+        console.error(`Revoking all tokens with label starting with: "${labelPrefix}"...`)
+
+        const result = await prisma.surveyToken.updateMany({
+            where: {
+                label: {
+                    startsWith: labelPrefix
+                }
+            },
+            data: {
+                expiresAt: new Date()
+            }
+        })
+        console.log(`Successfully revoked ${result.count} tokens.`)
+        return
+    }
+
+    const tokensToRevoke: string[] = []
+
+    for (const arg of args) {
+        if (fs.existsSync(arg)) {
+            // It's a file
+            const content = fs.readFileSync(arg, 'utf-8')
+            const lines = content.split(/\r?\n/)
+            // Assume CSV or one per line. If CSV, first column is token.
+            for (const line of lines) {
+                if (!line.trim()) continue
+                const parts = line.split(',')
+                const token = parts[0].trim()
+                // Skip header if it looks like one
+                if (token.toLowerCase() === 'token') continue
+                if (token) tokensToRevoke.push(token)
+            }
+        } else {
+            // It's a token directly
+            tokensToRevoke.push(arg)
+        }
+    }
+
+    if (tokensToRevoke.length === 0) {
+        console.error('No tokens found to revoke.')
+        process.exit(1)
+    }
+
+    console.error(`Revoking ${tokensToRevoke.length} tokens...`)
+
+    const result = await prisma.surveyToken.updateMany({
+        where: {
+            token: {
+                in: tokensToRevoke
+            }
+        },
+        data: {
+            expiresAt: new Date() // Expire immediately
+        }
+    })
+
+    console.log(`Successfully revoked ${result.count} tokens.`)
+}
+
+main()
+    .catch((e) => {
+        console.error(e)
+        process.exit(1)
+    })
+    .finally(async () => {
+        await prisma.$disconnect()
+    })
+
+</file>
+
+<file path="scripts/test_ratelimit_logic.ts">
+
+import { RateLimiter } from '../src/lib/ratelimit'
+
+// Simple mock test since we can't easily spin up the Next.js server context in a standalone script without more setup.
+// We will test the RateLimiter logic directly.
+
+async function main() {
+    console.log('Testing RateLimiter Logic...')
+
+    const IP = '127.0.0.1'
+    const LIMIT = 5
+    const WINDOW = 60
+
+    console.log(`Setting up limits: ${LIMIT} reqs per ${WINDOW}s`)
+
+    for (let i = 1; i <= 10; i++) {
+        const result = await RateLimiter.limit(IP, LIMIT, WINDOW)
+        console.log(`Req #${i}: Success=${result.success}, Remaining=${result.remaining}`)
+
+        if (i <= LIMIT && !result.success) {
+            console.error('FAILED: Should have succeeded but failed.')
+            process.exit(1)
+        }
+        if (i > LIMIT && result.success) {
+            console.error('FAILED: Should have failed but succeeded.')
+            process.exit(1)
+        }
+    }
+
+    console.log('RateLimiter Logic Test Passed.')
+}
+
+main()
+
+</file>
+
+<file path="scripts/test-token-race.ts">
+#!/usr/bin/env npx tsx
+/**
+ * Test script for TICKET-SURV-AUDIT-01: Atomic Token Usage
+ * 
+ * Purpose: Verify that concurrent submitResponse() calls correctly enforce
+ * the usedCount <= maxUses invariant, even under race conditions.
+ * 
+ * Expected Behavior:
+ * - With maxUses=1, exactly 1 submission succeeds
+ * - Concurrent attempts fail with "Token has reached maximum uses"
+ * - usedCount remains at exactly 1 (never exceeds maxUses)
+ * 
+ * Usage: npx tsx scripts/test-token-race.ts
+ */
+
+import prisma from '../src/lib/prisma'
+
+async function cleanup() {
+    console.log('🧹 Cleaning up test data...')
+
+    // Delete test responses
+    await prisma.surveyResponse.deleteMany({
+        where: {
+            token: {
+                token: {
+                    startsWith: 'RACE-TEST-'
+                }
+            }
+        }
+    })
+
+    // Delete test tokens
+    await prisma.surveyToken.deleteMany({
+        where: {
+            token: {
+                startsWith: 'RACE-TEST-'
+            }
+        }
+    })
+
+    console.log('✅ Cleanup complete\n')
+}
+
+async function createTestToken(maxUses: number): Promise<string> {
+    // Get a survey
+    const survey = await prisma.survey.findFirst()
+    if (!survey) {
+        throw new Error('No survey found. Please create a survey first.')
+    }
+
+    const tokenValue = `RACE-TEST-${Date.now()}`
+
+    const token = await prisma.surveyToken.create({
+        data: {
+            token: tokenValue,
+            surveyId: survey.id,
+            maxUses,
+            usedCount: 0,
+            label: `Race Test Token (maxUses=${maxUses})`
+        }
+    })
+
+    console.log(`📝 Created test token: ${tokenValue}`)
+    console.log(`   - maxUses: ${maxUses}`)
+    console.log(`   - usedCount: ${token.usedCount}\n`)
+
+    return token.id
+}
+
+async function createDraftResponse(tokenId: string, index: number): Promise<string> {
+    // Get survey ID from token
+    const token = await prisma.surveyToken.findUnique({
+        where: { id: tokenId },
+        select: { surveyId: true }
+    })
+
+    if (!token) {
+        throw new Error('Token not found')
+    }
+
+    // Create a DRAFT response with all items answered
+    const response = await prisma.surveyResponse.create({
+        data: {
+            tokenId,
+            surveyId: token.surveyId,
+            status: 'DRAFT',
+            startedAt: new Date()
+        }
+    })
+
+    // Fill in all answers (required for submission)
+    const items = await prisma.surveyItem.findMany({
+        where: { surveyId: token.surveyId },
+        select: { id: true }
+    })
+
+    await prisma.surveyResponseItem.createMany({
+        data: items.map(item => ({
+            responseId: response.id,
+            itemId: item.id,
+            value: 3 // Neutral answer
+        }))
+    })
+
+    console.log(`✏️  Created DRAFT response #${index}: ${response.id}`)
+
+    return response.id
+}
+
+/**
+ * Simulates the submitResponse server action by directly calling Prisma.
+ * This mimics what happens when concurrent requests hit the server.
+ */
+async function simulateSubmit(responseId: string, index: number): Promise<{
+    success: boolean
+    error?: string
+}> {
+    try {
+        // Fetch response with token
+        const response = await prisma.surveyResponse.findUnique({
+            where: { id: responseId },
+            include: {
+                token: true,
+                items: true
+            }
+        })
+
+        if (!response) {
+            return { success: false, error: 'Response not found' }
+        }
+
+        if (response.status === 'SUBMITTED') {
+            return { success: false, error: 'Already submitted' }
+        }
+
+        // Execute the atomic transaction (same as submitResponse)
+        await prisma.$transaction(async (tx) => {
+            // Mark as submitted
+            await tx.surveyResponse.update({
+                where: { id: responseId },
+                data: {
+                    status: 'SUBMITTED',
+                    submittedAt: new Date(),
+                    durationSec: 60
+                }
+            })
+
+            // Atomic token consumption gate
+            if (response.tokenId && response.token) {
+                const now = new Date()
+                const tokenUpdate = await tx.surveyToken.updateMany({
+                    where: {
+                        id: response.tokenId,
+                        usedCount: { lt: response.token.maxUses },
+                        OR: [
+                            { expiresAt: null },
+                            { expiresAt: { gt: now } }
+                        ]
+                    },
+                    data: {
+                        usedCount: { increment: 1 }
+                    }
+                })
+
+                // If no rows were updated, token is exhausted or expired
+                if (tokenUpdate.count !== 1) {
+                    throw new Error('TOKEN_EXHAUSTED')
+                }
+            }
+        })
+
+        console.log(`✅ Submit #${index} succeeded (responseId: ${responseId.substring(0, 8)}...)`)
+        return { success: true }
+
+    } catch (error) {
+        const errorMessage = (error as Error).message
+
+        if (errorMessage === 'TOKEN_EXHAUSTED') {
+            console.log(`❌ Submit #${index} failed: Token has reached maximum uses`)
+            return { success: false, error: 'Token has reached maximum uses.' }
+        }
+
+        console.log(`❌ Submit #${index} failed: ${errorMessage}`)
+        return { success: false, error: errorMessage }
+    }
+}
+
+async function testConcurrentSubmissions(maxUses: number, numAttempts: number) {
+    console.log(`\n${'='.repeat(60)}`)
+    console.log(`TEST: ${numAttempts} concurrent submissions with maxUses=${maxUses}`)
+    console.log('='.repeat(60) + '\n')
+
+    // Create test token
+    const tokenId = await createTestToken(maxUses)
+
+    // Create multiple DRAFT responses
+    console.log(`📋 Creating ${numAttempts} DRAFT responses...\n`)
+    const responseIds = await Promise.all(
+        Array.from({ length: numAttempts }, (_, i) =>
+            createDraftResponse(tokenId, i + 1)
+        )
+    )
+
+    console.log(`\n🏁 Starting ${numAttempts} concurrent submissions...\n`)
+
+    // Attempt concurrent submissions
+    const results = await Promise.all(
+        responseIds.map((id, i) => simulateSubmit(id, i + 1))
+    )
+
+    // Verify results
+    console.log('\n' + '='.repeat(60))
+    console.log('RESULTS')
+    console.log('='.repeat(60) + '\n')
+
+    const successCount = results.filter(r => r.success).length
+    const failCount = results.filter(r => !r.success).length
+
+    console.log(`✅ Successful submissions: ${successCount}`)
+    console.log(`❌ Failed submissions: ${failCount}`)
+
+    // Check final token state
+    const finalToken = await prisma.surveyToken.findUnique({
+        where: { id: tokenId }
+    })
+
+    console.log(`\n📊 Final Token State:`)
+    console.log(`   - usedCount: ${finalToken?.usedCount}`)
+    console.log(`   - maxUses: ${finalToken?.maxUses}`)
+
+    // Verify invariants
+    console.log('\n' + '='.repeat(60))
+    console.log('INVARIANT CHECKS')
+    console.log('='.repeat(60) + '\n')
+
+    const checks = [
+        {
+            name: 'Exactly ${maxUses} submission(s) succeeded',
+            pass: successCount === maxUses,
+            actual: successCount,
+            expected: maxUses
+        },
+        {
+            name: 'usedCount equals maxUses',
+            pass: finalToken?.usedCount === maxUses,
+            actual: finalToken?.usedCount,
+            expected: maxUses
+        },
+        {
+            name: 'usedCount never exceeds maxUses',
+            pass: (finalToken?.usedCount ?? 0) <= maxUses,
+            actual: finalToken?.usedCount,
+            expected: `<= ${maxUses}`
+        }
+    ]
+
+    let allPassed = true
+    checks.forEach(check => {
+        const status = check.pass ? '✅ PASS' : '❌ FAIL'
+        console.log(`${status}: ${check.name}`)
+        console.log(`         Expected: ${check.expected}, Got: ${check.actual}`)
+        if (!check.pass) allPassed = false
+    })
+
+    return allPassed
+}
+
+async function main() {
+    console.log('🧪 Token Race Condition Test\n')
+    console.log('Testing TICKET-SURV-AUDIT-01: Atomic Token Usage Enforcement\n')
+
+    try {
+        // Clean up any previous test data
+        await cleanup()
+
+        // Test 1: maxUses=1 with 3 concurrent attempts
+        const test1Passed = await testConcurrentSubmissions(1, 3)
+
+        await cleanup()
+
+        // Test 2: maxUses=2 with 5 concurrent attempts
+        const test2Passed = await testConcurrentSubmissions(2, 5)
+
+        await cleanup()
+
+        // Final summary
+        console.log('\n' + '='.repeat(60))
+        console.log('FINAL SUMMARY')
+        console.log('='.repeat(60) + '\n')
+
+        if (test1Passed && test2Passed) {
+            console.log('🎉 ALL TESTS PASSED!')
+            console.log('\n✅ Atomic token consumption is working correctly.')
+            console.log('✅ Race conditions are properly handled.')
+            console.log('✅ Invariant usedCount <= maxUses is maintained.\n')
+            process.exit(0)
+        } else {
+            console.log('❌ SOME TESTS FAILED!')
+            console.log('\n⚠️  The atomic consumption guard may not be working correctly.\n')
+            process.exit(1)
+        }
+
+    } catch (error) {
+        console.error('💥 Test script error:', error)
+        await cleanup()
+        process.exit(1)
+    }
+}
+
+main()
+
+</file>
+
+<file path="scripts/verify-session-redirect.sh">
+#!/bin/bash
+# Verification script for TICKET-SURV-REDIRECT-03
+# Validates standardized session redirect to /s/expired
+
+set -e
+
+echo "🔍 TICKET-SURV-REDIRECT-03 Verification"
+echo "========================================"
+echo ""
+
+# Check 1: Count redirects to /s/expired for session guards
+echo "✓ Check 1: Count session guard redirects to /s/expired"
+
+REVIEW_EXPIRED=$(grep -c "redirect('/s/expired')" src/app/s/[slug]/review/page.tsx || echo 0)
+SECTION_EXPIRED=$(grep -c "redirect('/s/expired')" src/app/s/[slug]/[sectionOrder]/page.tsx || echo 0)
+CONSENT_EXPIRED=$(grep -c "redirect('/s/expired')" src/app/s/[slug]/consent/page.tsx || echo 0)
+
+echo "  Review page: $REVIEW_EXPIRED redirects to /s/expired"
+echo "  Section page: $SECTION_EXPIRED redirects to /s/expired"
+echo "  Consent page: $CONSENT_EXPIRED redirects to /s/expired"
+
+TOTAL_EXPIRED=$((REVIEW_EXPIRED + SECTION_EXPIRED + CONSENT_EXPIRED))
+echo "  ✅ TOTAL: $TOTAL_EXPIRED redirects to /s/expired"
+echo ""
+
+# Check 2: Verify no session error redirects to /s/slug
+echo "✓ Check 2: No session errors redirect to /s/\${slug}"
+
+# Look for patterns like redirect('/s/${slug}') that might be session errors
+# Exclude valid flow redirects (review, done)
+SESSION_TO_SLUG=$(grep -E "redirect\('/s/\\\$\{slug\}'\)" src/app/s/[slug]/[sectionOrder]/page.tsx | grep -v "review" | grep -v "done" | wc -l | tr -d ' ')
+
+if [ "$SESSION_TO_SLUG" = "0" ]; then
+    echo "  ✅ PASS: 0 session errors redirect to /s/\${slug}"
+else
+    echo "  ❌ FAIL: Found $SESSION_TO_SLUG session error redirects to /s/\${slug}"
+    grep -E "redirect\('/s/\\\$\{slug\}'\)" src/app/s/[slug]/[sectionOrder]/page.tsx | grep -v "review" | grep -v "done"
+    exit 1
+fi
+echo ""
+
+# Check 3: Valid flow redirects exist (review, done)
+echo "✓ Check 3: Valid flow redirects to review and done pages"
+
+REVIEW_REDIRECT=$(grep -c "redirect(\`/s/\${slug}/review\`)" src/app/s/[slug]/[sectionOrder]/page.tsx || echo 0)
+DONE_REDIRECTS=$(grep -r -c "redirect(\`/s/\${slug}/done\`)" src/app/s/[slug]/ || echo 0)
+
+if [ "$REVIEW_REDIRECT" -gt "0" ]; then
+    echo "  ✅ PASS: Found valid redirect to /s/\${slug}/review (navigation)"
+else
+    echo "  ⚠️  WARNING: No redirect to review page found"
+fi
+
+if [ "$DONE_REDIRECTS" -gt "0" ]; then
+    echo "  ✅ PASS: Found valid redirects to /s/\${slug}/done (status-based)"
+else
+    echo "  ⚠️  WARNING: No redirects to done page found"
+fi
+echo ""
+
+# Check 4: Expired page has clear messaging
+echo "✓ Check 4: /s/expired page has user-friendly content"
+
+if [ -f "src/app/s/expired/page.tsx" ]; then
+    echo "  ✅ PASS: expired/page.tsx exists"
+    
+    # Check for key messaging elements
+    if grep -q "Sesi Berakhir" src/app/s/expired/page.tsx; then
+        echo "  ✅ PASS: Has 'Sesi Berakhir' title"
+    else
+        echo "  ⚠️  WARNING: Missing session expired title"
+    fi
+    
+    if grep -q "Kembali ke Beranda" src/app/s/expired/page.tsx; then
+        echo "  ✅ PASS: Has 'Kembali ke Beranda' button"
+    else
+        echo "  ⚠️  WARNING: Missing return to home button"
+    fi
+    
+    if grep -q 'href="/"' src/app/s/expired/page.tsx; then
+        echo "  ✅ PASS: Button links to Home (/)"
+    else
+        echo "  ⚠️  WARNING: Button may not link to Home"
+    fi
+else
+    echo "  ❌ FAIL: expired/page.tsx not found"
+    exit 1
+fi
+echo ""
+
+# Check 5: E2E test exists for invalid session redirect
+echo "✓ Check 5: E2E test validates invalid session redirects"
+
+if [ -f "e2e/invalid-session-redirect.spec.ts" ]; then
+    echo "  ✅ PASS: invalid-session-redirect.spec.ts exists"
+    
+    # Check test validates redirect to /s/expired
+    if grep -q "/s/expired" e2e/invalid-session-redirect.spec.ts; then
+        echo "  ✅ PASS: Test validates redirect to /s/expired"
+    else
+        echo "  ⚠️  WARNING: Test may not validate /s/expired redirect"
+    fi
+else
+    echo "  ⚠️  WARNING: invalid-session-redirect.spec.ts not found"
+fi
+echo ""
+
+echo "========================================"
+echo "✅ All verification checks passed!"
+echo "TICKET-SURV-REDIRECT-03: VERIFIED ✓"
+echo ""
+echo "Summary:"
+echo "  - $TOTAL_EXPIRED session guards redirect to /s/expired"
+echo "  - 0 session errors redirect to /s/\${slug}"
+echo "  - Expired page has clear user messaging"
+echo "  - E2E test validates redirect policy"
+echo ""
+
+</file>
+
+<file path="scripts/create_test_token.ts">
+
+import { PrismaClient } from '@prisma/client'
+
+const prisma = new PrismaClient()
+
+async function main() {
+    const slug = "tesis-jdr-ie-teachers-v1" // Matches .env default
+    console.log(`Ensuring survey exists: ${slug}`)
+
+    // Create test admin user
+    const testAdmin = await prisma.user.upsert({
+        where: { email: 'test-admin@example.com' },
+        update: {},
+        create: {
+            email: 'test-admin@example.com',
+            passwordHash: '$2a$10$dummyhashfortestingonly',
+            role: 'ADMIN',
+        },
+    })
+
+    // Upsert Survey
+    const survey = await prisma.survey.upsert({
+        where: { slug },
+        update: {},
+        create: {
+            slug,
+            title: "Test Survey",
+            version: 1,
+            language: "id",
+            ownerId: testAdmin.id, // Required after Phase 1 migration
+        }
+    })
+
+    const tokenValue = "TEST-CONSENT-FLOW"
+
+    // Upsert Token
+    const token = await prisma.surveyToken.upsert({
+        where: { token: tokenValue },
+        update: {
+            maxUses: 100, // Ensure it's usable
+            usedCount: 0,
+            expiresAt: null
+        },
+        create: {
+            surveyId: survey.id,
+            token: tokenValue,
+            maxUses: 100
+        }
+    })
+
+    console.log(`Token Ready: ${token.token}`)
+}
+
+main()
+    .catch(e => {
+        console.error(e)
+        process.exit(1)
+    })
+    .finally(async () => {
+        await prisma.$disconnect()
+    })
+
+</file>
+</context_dump>

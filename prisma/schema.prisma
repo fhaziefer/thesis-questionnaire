@@ -1,0 +1,172 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum UserRole {
+  ADMIN
+  SUPERADMIN
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String   // Hashed with bcrypt, never store plaintext
+  role         UserRole @default(ADMIN)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  surveys      Survey[]
+}
+
+
+model Survey {
+  id          String          @id @default(cuid())
+  slug        String          @unique
+  title       String
+  version     Int             @default(1)
+  configHash  String?         // Hash of the instrument config at sync time
+  language    String          @default("en")
+  totalItems  Int             @default(0)
+  ownerId     String          // Foreign key to User, required after backfill
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  owner       User            @relation(fields: [ownerId], references: [id])
+  sections    SurveySection[]
+  items       SurveyItem[]
+  tokens      SurveyToken[]
+  responses   SurveyResponse[]
+
+  @@index([ownerId])
+}
+
+model SurveySection {
+  id          String   @id @default(cuid())
+  surveyId    String
+  sectionId   String   // e.g. "JD", "JR"
+  order       Int
+  title       String
+  scaleId     String?  // References a scale config if needed
+  stem        String?
+
+  survey      Survey   @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  items       SurveyItem[]
+
+  @@unique([surveyId, sectionId])
+  @@unique([surveyId, order])
+}
+
+model SurveyItem {
+  id          String   @id @default(cuid())
+  surveyId    String
+  sectionId   String
+  itemCode    String    // e.g. "JD_01"
+  globalOrder Int
+  prompt      String
+  constructId String?
+  subscaleId  String?
+  scaleId     String?
+  reverseKey  Boolean  @default(false)
+
+  survey      Survey        @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  section     SurveySection @relation(fields: [surveyId, sectionId], references: [surveyId, sectionId], onDelete: Cascade)
+  answers     SurveyResponseItem[]
+
+  @@unique([surveyId, globalOrder])
+  @@unique([surveyId, itemCode])
+}
+
+model SurveyToken {
+  id          String    @id @default(cuid())
+  surveyId    String
+  token       String    @unique
+  label       String?   // e.g. "Participant 1"
+  maxUses     Int       @default(1)
+  usedCount   Int       @default(0)
+  expiresAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  survey      Survey    @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  responses   SurveyResponse[]
+  sessions    SurveySession[]
+  invites     SurveyInvite[]
+}
+
+model SurveyInvite {
+  id          String    @id @default(cuid())
+  code        String    @unique
+  label       String?   // e.g. "Kota A Batch 1"
+  tokenId     String
+  createdAt   DateTime  @default(now())
+  disabledAt  DateTime?
+  expiresAt   DateTime?
+
+  token       SurveyToken @relation(fields: [tokenId], references: [id], onDelete: Cascade)
+
+  @@index([tokenId])
+  @@index([disabledAt, expiresAt])
+}
+
+model SurveySession {
+  id        String      @id @default(cuid())
+  tokenId   String
+  responseId String?
+  expiresAt DateTime
+  createdAt DateTime    @default(now())
+
+  token     SurveyToken @relation(fields: [tokenId], references: [id], onDelete: Cascade)
+  response  SurveyResponse? @relation(fields: [responseId], references: [id])
+}
+
+enum ResponseStatus {
+  DRAFT
+  SUBMITTED
+}
+
+model SurveyResponse {
+  id              String           @id @default(cuid())
+  surveyId        String
+  tokenId         String?
+  status          ResponseStatus   @default(DRAFT)
+  startedAt       DateTime         @default(now())
+  submittedAt     DateTime?
+  durationSec     Int?
+  lastSectionOrder Int?            @default(0)
+  surveyVersion   Int?             // Snapshot of Survey.version
+  configHash      String?          // Snapshot of instrument hash
+  flagsJson       Json?
+  metaJson        Json?
+
+  survey          Survey           @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  token           SurveyToken?     @relation(fields: [tokenId], references: [id])
+  items           SurveyResponseItem[]
+  sessions        SurveySession[]
+}
+
+model SurveyResponseItem {
+  id          String         @id @default(cuid())
+  responseId  String
+  itemId      String
+  value       Int            // 1-5
+  answeredAt  DateTime       @default(now())
+
+  response    SurveyResponse @relation(fields: [responseId], references: [id], onDelete: Cascade)
+  item        SurveyItem     @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@unique([responseId, itemId])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  createdAt DateTime @default(now())
+  action    String   // e.g. "DATA_EXPORT", "LOGIN_FAIL"
+  status    String   // "SUCCESS", "FAILURE"
+  details   Json?    // Structured metadata
+  ip        String?
+}
